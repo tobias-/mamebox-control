@@ -7,11 +7,13 @@ func Run() {
 	initLED()
 	cmdline := commandLine()
 	log.configure(cmdline)
-	log.Info().Msg("Starting MAMEbox")
-	w, ok := parseWiring(cmdline)
-	if ok {
-		setupGPIO(&w)
+	log.Info().Msg("Starting MAMEbox. Type setup and press Enter to map the controls")
+	var card blockDevice
+	var sd sdCard
+	if sd.init() {
+		card = &sd
 	}
+	p := bootPanel(cmdline, card)
 	if !usbPower() {
 		log.Error().Msg("USB power request failed")
 		fault(3)
@@ -21,46 +23,15 @@ func Run() {
 	if !usb.init() {
 		fault(4)
 	}
-	if !ok {
-		// Keep the TTY available for configuration errors without sampling
-		// an invalid map or blocking USB during the two-flash fault code.
-		start := micros()
-		for {
-			now := micros()
-			usb.poll(now)
-			elapsed := now - start
-			if elapsed >= 1800000 {
-				start = now
-			}
-			led(elapsed < 120000 || elapsed >= 300000 && elapsed < 420000)
-		}
-	}
-	if w.probe {
+	sd.usb = &usb
+	if p.w.probe {
 		log.Info().Msg("Starting wiring probe")
-		discover(&usb, w.mask)
+	} else if p.w.mask != 0 {
+		log.Info().Uint32("debounce_us", p.w.debounce).Msg("Starting gameplay scan")
 	}
-
-	log.Info().Uint32("debounce_us", w.debounce).Msg("Starting gameplay scan")
-	// The entire play loop runs on one core. No fixed scan period,
-	// heap allocations, sleeping, goroutines or waiting for the host to poll.
-	var panel scanner
 	for {
 		now := micros()
-		if panel.sample(&w, read32(levels), now) {
-			usb.update(w.encode(panel.pressed))
-		}
-		usb.poll(now)
-	}
-}
-
-// The pull-ups stay enabled throughout discovery. Each closure grounds a line.
-func discover(usb *controller, mask uint32) {
-	var p probe
-	for {
-		now := micros()
-		if r, changed := p.sample(^read32(levels)&mask, now); changed {
-			usb.update(r)
-		}
+		p.scan(&usb, card, now)
 		usb.poll(now)
 	}
 }

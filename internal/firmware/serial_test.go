@@ -71,7 +71,7 @@ func TestCompositeDescriptors(t *testing.T) {
 			}
 		}
 		if read32(in3)&0x7ff != uint32(tt.packet) || read32(out3)&0x7ff != uint32(tt.packet) ||
-			read32(out3+epSize) != onePacket|uint32(tt.packet) || read32(out3+epDMA) != busAlias|discardAddr {
+			read32(out3+epSize) != onePacket|uint32(tt.packet) || read32(out3+epDMA) != busAlias|commandAddr {
 			t.Fatal("bulk endpoint size does not match negotiated speed")
 		}
 	}

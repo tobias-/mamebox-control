@@ -1,0 +1,246 @@
+package firmware
+
+import (
+	"math/bits"
+	"strconv"
+	"strings"
+)
+
+// A setup session owns the switches until save, cancel or disconnect.
+// The live mapping stays intact while the candidate is being built.
+type panel struct {
+	w            wiring
+	play         scanner
+	probe        probe
+	setup        wizard
+	waitRelease  bool
+	storageError string
+}
+
+func bootPanel(cmdline string, card blockDevice) panel {
+	w, ok := parseWiring(cmdline)
+	if !ok {
+		w = wiring{debounce: 2500}
+	}
+	p := panel{w: w}
+	var f mapFile
+	if card == nil {
+		p.storageError = "SD unavailable. Check the card and reboot."
+	} else {
+		p.storageError = f.load(card)
+	}
+	if p.storageError != "" {
+		log.Warn().Msg(p.storageError)
+	} else if f.version != 0 {
+		p.w = f.pins.wiring(w.debounce)
+		log.Info().Msg("Loaded MAMEBOX.CFG")
+	}
+	if p.w.mask != 0 {
+		setupGPIO(&p.w)
+	}
+	return p
+}
+
+type wizard struct {
+	mask, used       uint32
+	pins             pinMap
+	slot             int
+	raw, since, held uint32
+	neutral          bool
+	lastActivity     uint32
+}
+
+var controls = [...]string{"Up", "Down", "Left", "Right", "Button 1", "Button 2", "Button 3", "Start"}
+
+func (z *wizard) optional(i int) bool {
+	return z.mask == daughterboard && (i == 6 || i == 14)
+}
+
+func (z *wizard) prompt() string {
+	if z.slot == len(z.pins) {
+		var b strings.Builder
+		b.WriteString("Check BCM GPIO numbers in control order (Up Down Left Right B1 B2 B3 Start):")
+		for i, pin := range z.pins {
+			if i == 0 {
+				b.WriteString("\r\nP1:")
+			}
+			if i == 8 {
+				b.WriteString("\r\nP2:")
+			}
+			b.WriteByte(' ')
+			if pin == 0 {
+				b.WriteByte('-')
+			} else {
+				b.WriteString(strconv.Itoa(int(pin)))
+			}
+		}
+		b.WriteString("\r\nType save to write to SD, undo to retry, or cancel.\r\n")
+		return b.String()
+	}
+	return "Player " + strconv.Itoa(1+z.slot/8) + " - press and release " + controls[z.slot%8] + " alone.\r\n"
+}
+
+func (z *wizard) retry(reason string) string {
+	z.held, z.neutral = 0, false
+	return reason + " Release all controls.\r\n" + z.prompt()
+}
+
+func (z *wizard) undo() string {
+	if z.slot > 0 {
+		z.slot--
+		if z.optional(z.slot) {
+			z.slot--
+		}
+		z.used &^= 1 << z.pins[z.slot]
+		z.pins[z.slot] = 0
+	}
+	return z.retry("Retrying.")
+}
+
+// Require a stable press and release. A diagonal, even one that starts
+// with a clean single direction, invalidates the entire gesture.
+func (z *wizard) sample(raw, now uint32) string {
+	if z.slot == len(z.pins) {
+		return ""
+	}
+	if raw != z.raw {
+		z.raw, z.since = raw, now
+	}
+	if raw != 0 && z.neutral && (bits.OnesCount32(raw) != 1 || z.held != 0 && raw != z.held) {
+		return z.retry("More than one switch detected.")
+	}
+	if now-z.since < 15000 {
+		return ""
+	}
+	if raw == 0 {
+		z.neutral = true
+		if z.held == 0 {
+			return ""
+		}
+		pin := bits.TrailingZeros32(z.held)
+		z.pins[z.slot] = uint8(pin)
+		z.used |= z.held
+		z.held = 0
+		z.slot++
+		if z.optional(z.slot) {
+			z.slot++
+		}
+		z.lastActivity = now
+		return "GPIO " + strconv.Itoa(pin) + " recorded.\r\n" + z.prompt()
+	}
+	if !z.neutral || z.held != 0 {
+		return ""
+	}
+	if raw&z.used != 0 {
+		return z.retry("GPIO " + strconv.Itoa(bits.TrailingZeros32(raw)) + " is already assigned.")
+	}
+	z.held = raw
+	z.lastActivity = now
+	return ""
+}
+
+const setupHelp = "Type setup for two buttons per player, or setup 3 for three. During setup use undo, cancel or save.\r\n"
+
+func (p *panel) finish(s *serialPort, msg string) {
+	s.interactive = false
+	p.setup = wizard{}
+	p.play, p.probe = scanner{}, probe{}
+	p.waitRelease = true
+	if p.w.mask != 0 {
+		setupGPIO(&p.w)
+	}
+	if s.dtr && !s.failed {
+		s.reply = msg
+	}
+}
+
+func (p *panel) configure(d *controller, card blockDevice, now uint32) {
+	s, z := &d.serial, &p.setup
+	cmd := s.cmd
+	s.cmd = 0
+	if z.mask == 0 {
+		if cmd != cmdSetup && cmd != cmdSetup3 {
+			if cmd != 0 {
+				s.reply = setupHelp
+			}
+			return
+		}
+		if p.storageError != "" {
+			s.reply = p.storageError + " Setup unavailable.\r\n"
+			return
+		}
+		d.update(report{}) // release any held keys before taking over inputs
+		s.interactive = true
+		z.mask = daughterboard
+		if cmd == cmdSetup3 {
+			z.mask = header
+		}
+		setupGPIO(&wiring{probe: true, low: z.mask, mask: z.mask})
+		z.lastActivity, z.since = now, now
+		s.reply = "Setup started. Center both sticks and release all switches. Type undo or cancel as needed.\r\n" + z.prompt()
+		return
+	}
+	if !s.interactive || !s.dtr || s.failed || cmd == cmdCancel || now-z.lastActivity >= 120000000 {
+		p.finish(s, "Setup cancelled. Mapping unchanged.\r\n")
+		return
+	}
+	if s.replying() {
+		return
+	}
+	raw := ^read32(levels) & z.mask
+	if cmd != 0 {
+		z.lastActivity = now
+		switch cmd {
+		case cmdUndo:
+			s.reply = z.undo()
+		case cmdSave:
+			if z.slot != len(z.pins) {
+				s.reply = "Finish every control first.\r\n" + z.prompt()
+			} else if raw != 0 {
+				s.reply = "Release all switches and type save again.\r\n"
+			} else if card == nil {
+				s.reply = "SD unavailable. Type cancel and check the card.\r\n"
+			} else if reason := saveMap(card, z.pins); reason != "" {
+				s.reply = reason + " Mapping not applied. Type save to retry or cancel.\r\n"
+			} else {
+				p.w = z.pins.wiring(p.w.debounce)
+				p.finish(s, "Saved and verified MAMEBOX.CFG. MAME controls are active.\r\n")
+			}
+		default:
+			s.reply = z.prompt()
+			if z.slot < len(z.pins) {
+				s.reply = setupHelp + s.reply
+			}
+		}
+		return
+	}
+	s.reply = z.sample(raw, now)
+}
+
+func (p *panel) scan(d *controller, card blockDevice, now uint32) {
+	if p.setup.mask != 0 || d.serial.cmd != 0 {
+		p.configure(d, card, now)
+		if p.setup.mask != 0 {
+			return
+		}
+	}
+	w := &p.w
+	if w.mask == 0 {
+		// Two flashes while the console stays available to repair a map.
+		elapsed := now % 1800000
+		led(elapsed < 120000 || elapsed >= 300000 && elapsed < 420000)
+		return
+	}
+	pins := read32(levels)
+	if p.waitRelease {
+		p.waitRelease = (pins^w.low)&w.mask != 0
+		return
+	}
+	if w.probe {
+		if r, changed := p.probe.sample(^pins&w.mask, now); changed {
+			d.update(r)
+		}
+	} else if p.play.sample(w, pins, now) {
+		d.update(w.encode(p.play.pressed))
+	}
+}
