@@ -2,14 +2,20 @@
 BINARY ?= $(notdir $(shell go list -m))
 VERSION ?= dev
 REVISION := $(shell git rev-parse --verify HEAD 2>/dev/null | cut -c1-7)
-LDFLAGS := -X main.version=$(VERSION) -X main.revision=$(or $(REVISION),unknown)
+TAMAGO ?= build/tamago
+PI_GO = GOOS=tamago GOOSPKG=github.com/usbarmory/tamago GOARCH=arm GOARM=5 CGO_ENABLED=0 $(TAMAGO)
 .PHONY: build clean fmt-check lint test vet vuln check tools release
 
 build:
-	go build -trimpath -ldflags '$(LDFLAGS)' -o bin/$(BINARY) ./cmd/template-golang
+	mkdir -p build/boot
+	go build -o build/tamago github.com/usbarmory/tamago/cmd/tamago
+	$(PI_GO) vet ./cmd/mamebox
+	$(PI_GO) build -trimpath -ldflags '-T 0x110000 -R 0x1000' -o build/mamebox.elf ./cmd/mamebox
+	go run ./cmd/mkimage build/mamebox.elf build/boot/kernel.img
+	cp config.txt cmdline.txt build/boot/
 
 clean:
-	rm -rf bin dist
+	rm -rf build dist
 
 fmt-check:
 	@files=$$(gofmt -l .) || exit 1; \
@@ -34,5 +40,5 @@ tools:
 	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 	go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
-release:
-	bash .github/scripts/release.sh "$(BINARY)" "$(VERSION)" "$(REVISION)"
+release: build
+	bash .github/scripts/release.sh "$(BINARY)" "$(VERSION)" "$(or $(REVISION),unknown)"

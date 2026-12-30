@@ -1,0 +1,9 @@
+arm_64bit=0
+kernel=kernel.img
+kernel_address=0x8000
+disable_commandline_tags=1
+enable_uart=0
+disable_l2cache=0
+disable_splash=1
+gpu_mem=64
+core_freq=250

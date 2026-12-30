@@ -81,8 +81,7 @@ jobs:
           fi
           make release VERSION="$version"
           name=$(basename "$(go list -m)")
-          tar -xzf "dist/${name}_${version}_linux_amd64.tar.gz" -C "$RUNNER_TEMP"
-          actual=$("$RUNNER_TEMP/$name" --version)
+          actual=$(unzip -p "dist/${name}_${version}_pizero.zip" version.txt)
           echo "$actual"
           test "$actual" = "$name $version (${GITHUB_SHA:0:7})"
       - uses: actions/upload-artifact@v7
