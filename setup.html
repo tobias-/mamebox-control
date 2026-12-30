@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MAMEbox · Map your controls</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--ink:#f6f7ee;--muted:#a9b5b4;--line:#344041;--lime:#cafa70;--panel:#172123}
+body{margin:0;background:#101718;color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{width:min(920px,94%);margin:3vh auto 5vh}
+header,section,.row,.actions{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{margin-bottom:20px}
+.brand,small,code,.pin{font-family:ui-monospace,monospace}
+.brand{font-size:20px;letter-spacing:-.7px;font-weight:800}
+.brand:before{content:"";display:inline-block;width:10px;height:10px;background:var(--lime);box-shadow:14px 0 #f99a65;margin-right:24px}
+small,.pin{color:var(--muted);font-size:14px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(23px,4.7vw,38px);letter-spacing:-.04em;line-height:1.2}
+h2{font-size:18px}
+p{color:var(--muted);font-size:15px;margin-top:6px}
+section,article,.save{background:var(--panel);border:1px solid var(--line);border-radius:16px}
+section,.save{padding:21px}
+section{min-height:124px}
+.prog{display:flex;gap:4px;padding-top:16px}
+.prog i{flex:1;background:var(--line);height:5px;border-radius:4px}
+.prog i.done{background:var(--lime)}
+.players{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:14px 0}
+article{overflow:hidden;padding:0 12px 12px}
+article h2{color:var(--lime);padding:11px 8px}
+article:nth-child(2) h2{color:#f99a65}
+.row{padding:7px 8px;display:grid;grid-template-columns:minmax(76px,1fr) 1fr auto;border-top:1px solid var(--line);font-size:15px}
+.row.active{background:#334332;box-shadow:inset 3px 0 var(--lime)}
+.row.active .pin{color:var(--lime)}
+button{border:1px solid #48585a;background:#202d2f;font:inherit;color:inherit;border-radius:9px;padding:8px 14px;cursor:pointer;font-weight:600;white-space:nowrap}
+button:disabled{opacity:.42;cursor:default}
+button:hover:enabled{border-color:var(--ink)}
+button.primary{color:#182214;background:var(--lime);border-color:var(--lime)}
+.actions{justify-content:flex-start;flex-wrap:wrap}
+#notice{color:#ffbb92}
+.save{margin-bottom:14px}
+code{display:block;color:var(--lime);overflow-wrap:anywhere;margin:12px 0}
+footer{margin:16px 2px;color:var(--muted);font-size:14px}
+@media(max-width:740px){.players{grid-template-columns:1fr}section{align-items:flex-start;flex-direction:column}main{margin-top:12px}.row{font-size:14px}small,.pin{font-size:13px}}
+select{font:inherit;background:var(--panel);color:inherit;border:1px solid #48585a;border-radius:8px;padding:5px}
+label,details{font-size:14px;color:var(--muted)}
+details{margin-top:16px}
+summary{cursor:pointer;color:var(--ink)}
+table{border-collapse:collapse;width:100%;margin-top:10px;font-size:14px}
+th,td{text-align:left;padding:6px;border-bottom:1px solid var(--line)}
+th{color:var(--ink)}
+td.assigned{color:var(--lime)}
+.scroll{overflow:auto}
+.pin{text-align:right}
+.wire{display:block;color:var(--ink);font:13px/1.35 system-ui}
+#options{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+#options p{margin:0;font-size:14px}
+@media(max-width:740px){.row{grid-template-columns:78px 1fr auto;gap:6px}.wire{font-size:12px}}
+</style>
+<main>
+<header><div class="brand">MAMEbox</div><small id="count">0 / 14 mapped</small></header>
+<div id="options">
+<label>Action buttons per player <select id="actions"><option value="2">2</option><option value="3">3</option></select></label>
+<p id="mode"></p>
+</div>
+<section>
+<div style="flex:1;width:100%" aria-live="polite">
+<h1 id="next">Map your controls</h1>
+<p id="hint">Boot the Pi with all controls released. Wait for the green activity light to stay on.</p>
+<p id="notice"></p>
+<div class="prog" id="progress"></div>
+</div>
+<button class="primary" id="start">Start mapping</button>
+</section>
+<div class="players" id="players"></div>
+<div class="save" id="save" hidden>
+<h2>Ready to play</h2>
+<p>Unplug the Pi. Replace cmdline.txt on the card with this file, eject the card and boot again.</p>
+<code id="mapping"></code>
+<button class="primary" id="download">Download cmdline.txt</button>
+</div>
+<div class="actions">
+<button id="undo" disabled>Undo last</button>
+<button id="reset" disabled>Start over</button>
+</div>
+<details>
+<summary>Daughterboard wiring and detected controls</summary>
+<p>The black wire at pin 6 is the expected common ground. The other wires use pull-ups. Each closed switch should pull its GPIO low.</p>
+<div class="scroll"><table>
+<thead><tr><th>Board</th><th>Header</th><th>Physical pin</th><th>BCM</th><th>Wire</th><th>Control</th></tr></thead>
+<tbody id="wires"></tbody>
+</table></div>
+</details>
+<footer>Keep this page focused and use only the arcade controls during setup. This page runs offline. An L in the settings means the switch closes to ground.</footer>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const panel = [
+  ['F02','F03',6,null,'Black'],
+  ['G02','G03',8,14,'Light green'],
+  ['G05','G04',7,4,'Brown'],
+  ['H02','H03',10,15,'White'],
+  ['I02','I03',12,18,'White'],
+  ['I05','I04',11,17,'Dark green'],
+  ['J05','J04',13,27,'Red'],
+  ['K02','K03',16,23,'Brown'],
+  ['K05','K04',15,22,'Turquoise'],
+  ['L02','L03',18,24,'Blue'],
+  ['N02','N03',22,25,'Orange'],
+  ['O02','O03',24,8,'Red'],
+  ['T05','T04',33,13,'Yellow'],
+  ['U05','U04',35,19,'White'],
+  ['V05','V04',37,26,'Grey']
+];
+const controls = ['Up','Down','Left','Right','Button 1','Button 2','Button 3','Start'];
+const keys = ['↑','↓','←','→','Left Ctrl','Left Alt','Space','1','R','F','D','G','A','S','Q','2'];
+const wiring = [];
+let active = false;
+let held = null;
+const label = i => 'Player ' + (1 + Math.floor(i/8)) + ' · ' + controls[i%8];
+const slots = () => keys.map((_,i)=>i).filter(i=>el('actions').value==='3' || i%8!==6);
+const wire = gpio => panel.find(row=>row[3]===gpio);
+
+function draw(){
+  const order = slots();
+  const n = wiring.length;
+  const done = n === order.length;
+  const full = order.length === 16;
+  const pins = Array(16).fill('-');
+  wiring.forEach((gpio,i)=>{pins[order[i]]='L'+gpio;});
+  el('actions').disabled = active || n>0;
+  el('mode').textContent = full ? 'Use mamebox=probe-all with 16 signal wires.' : '14 signal wires · mamebox=probe';
+  el('count').textContent = n+' / '+order.length+' mapped';
+  el('progress').innerHTML = order.map((_,i)=>'<i class="'+(i<n?'done':'')+'"></i>').join('');
+  el('players').innerHTML = [0,1].map(p=>'<article><h2>Player '+(p+1)+'</h2>'+
+    order.filter(i=>Math.floor(i/8)===p).map(i=>{
+      const selected = order[n]===i && active;
+      let status = selected?'Next':'—';
+      if(pins[i]!=='-'){
+        const gpio = Number(pins[i].slice(1));
+        const row = wire(gpio);
+        status='GPIO '+gpio+'<span class="wire">'+(row?'Pin '+row[2]+' · '+row[4]:'Unlisted wire')+'</span>';
+      }
+      return '<div class="row '+(selected?'active':'')+'"><span>'+controls[i%8]+'</span><small>'+keys[i]+'</small><span class="pin">'+status+'</span></div>';
+    }).join('')+'</article>').join('');
+  el('wires').innerHTML = panel.map(([board,header,physical,gpio,color])=>{
+    const i=wiring.indexOf(gpio);
+    return '<tr><td>'+board+'</td><td>'+header+'</td><td>'+physical+'</td><td>'+(gpio??'GND')+
+      '</td><td>'+color+'</td><td class="'+(i>=0?'assigned':'')+'">'+
+      (gpio===null?'Common':i<0?'—':label(order[i]))+'</td></tr>';
+  }).join('');
+  el('start').hidden = done;
+  el('start').textContent = active?'Pause':n?'Resume':'Start mapping';
+  el('undo').disabled = el('reset').disabled = n===0 && !held;
+  el('save').hidden = !done;
+  el('mapping').textContent = 'mamebox='+pins.join(',');
+  if(done){
+    el('next').textContent = 'All '+n+' controls mapped';
+    el('hint').textContent = 'Check the pins and wire colors below, then download your settings.';
+  }else if(active){
+    el('next').textContent = label(order[n]);
+    const row = held && wire(held.gpio);
+    el('hint').textContent = held ?
+      'GPIO '+held.gpio+(row?' · pin '+row[2]+' · '+row[4]+' · '+row[0]:' · unlisted wire')+'. Release to continue.' :
+      'Press and release only this control. Return the stick to center between directions.';
+  }else{
+    el('next').textContent = n?'Mapping paused':'Map your controls';
+    el('hint').textContent = n?'Release all controls before resuming.':'Boot the Pi with all controls released. Wait for the green activity light to stay on.';
+  }
+}
+function toggle(){
+  active = !active;
+  held = null;
+  el('notice').textContent = '';
+  draw();
+}
+el('actions').onchange = draw;
+el('start').onclick = toggle;
+el('undo').onclick = ()=>{
+  if(!held) wiring.pop();
+  active=false;
+  toggle();
+};
+el('reset').onclick = ()=>{
+  wiring.length = 0;
+  active=true;
+  toggle();
+};
+window.addEventListener('blur',()=>{ if(active) toggle(); });
+window.addEventListener('keydown',e=>{
+  if(!active || e.repeat || !/^Key[A-Z]$/.test(e.code) || e.altKey || e.ctrlKey || e.metaKey) return;
+  e.preventDefault();
+  if(held) return;
+  const gpio = e.code.charCodeAt(3)-65+2;
+  const previous = wiring.indexOf(gpio);
+  if(previous>=0){
+    el('notice').textContent='GPIO '+gpio+' is already assigned to '+label(slots()[previous])+'. Try again or undo.';
+    return;
+  }
+  if(!wire(gpio) && el('actions').value==='2'){
+    el('notice').textContent='GPIO '+gpio+' is absent from the daughterboard list. Check the wiring and use the panel in probe mode.';
+    return;
+  }
+  el('notice').textContent='';
+  held = {code:e.code,gpio};
+  draw();
+});
+window.addEventListener('keyup',e=>{
+  if(!active || !held || e.code!==held.code) return;
+  wiring.push(held.gpio);
+  held=null;
+  if(wiring.length===slots().length) active=false;
+  draw();
+});
+el('download').onclick = ()=>{
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(new Blob([el('mapping').textContent+'\n'],{type:'text/plain'}));
+  link.download='cmdline.txt';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+draw();
+</script>
+</html>

@@ -1,66 +1,93 @@
-# template-golang
+# MAMEbox
 
-The entry point and CLI integration tests live in `cmd/template-golang/`. Run `go run ./cmd/template-golang --help` from the repository root. Process signals are handled in `internal/shutdown/` and OpenTelemetry export in `internal/tracing/`.
+A bare-metal USB keyboard for an original Raspberry Pi Zero v1.3 (BCM2835, ARMv6). The daughterboard has 14 signal wires and a ground. The default assumes four direction switches, two action buttons and Start per player. A single HID report represents everything held by both players. The Pi boots straight into Go firmware using [TamaGo](https://github.com/usbarmory/tamago). No Raspberry Pi OS installation is needed.
 
-Build the CLI with `make build`. Run `make tools` once with the Go binary directory on your PATH, then use `make check` for the same checks as CI.
+**Hardware validation is still pending.** The firmware builds and its switch logic, reports and simulated USB exchanges pass host tests. Enumeration on a real Zero, the daughterboard wiring and end-to-end latency need a bench test.
 
-## Try the example
+## First boot and wiring test
 
-```sh
-bin/template-golang --help
-bin/template-golang -vv --log-format=json example
-bin/template-golang -v example --delay=10s
+1. **Check the daughterboard with power disconnected.** Check that the black wire at physical pin 6 is the common ground and each normally open switch connects its signal to that ground when pressed. A continuity meter can check this with the board disconnected. Look for controller chips or a scanned matrix before using this direct switch configuration. Never connect 5 V to a GPIO. See the [Pi Zero v1.3 schematic](https://datasheets.raspberrypi.com/rpizero/raspberry-pi-zero-reduced-schematics.pdf) and [GPIO reference](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#gpio).
+2. Unzip the Pi Zero release on your computer. Copy its contents to the root of an empty FAT32 microSD card with an MBR partition table. Keep the unpacked copy on the computer. The card should contain `bootcode.bin`, `start.elf`, `fixup.dat`, `config.txt`, `cmdline.txt` and `kernel.img` together at the top level. Safely eject it.
+3. For an initial USB check, you can leave the daughterboard off. With the card installed, connect a normal data-capable micro-USB cable to the [port marked USB closest to HDMI](https://pip-assets.raspberrypi.com/categories/685-app-notes-guides-whitepapers/documents/RP-009276-WP-1-Using%20OTG%20mode%20on%20Raspberry%20Pi%20SBCs.pdf). Leave PWR IN empty. The host should see a keyboard called **MAMEbox**. A steady green ACT light means the host selected the USB configuration.
+4. Unplug the Pi before fitting the verified daughterboard. Open **setup.html** from your computer in a browser. Reconnect the Pi with all switches released and sticks centered until the green light stays on. Click **Start mapping**. Briefly hold and release each requested control by itself. Use straight directions during setup. The page uses physical key codes, so avoid typing on your regular keyboard. The page works offline.
+5. Check the 14 GPIO numbers against the wiring. Expand **Daughterboard wiring and detected controls** to see board holes, header positions, colors and assignments. Click **Download cmdline.txt**, unplug the Pi, then replace the file of that name on the card. Eject the card and reboot. The Pi now sends MAME keys. Repeat setup any time by restoring the single line `mamebox=probe`.
+
+### Daughterboard wiring
+
+The supplied J8 connections are listed in **setup.html**. The black wire runs from F02 to F03, physical pin 6 (GND). The grey wire runs from V05 to V04, physical pin 37 (GPIO26). Wire colors repeat, so use the holes and physical pins to distinguish them.
+
+- `mamebox=probe` configures only BCM **4, 8, 13, 14, 15, 17, 18, 19, 22, 23, 24, 25, 26, 27** as switch inputs. The UART is off to free GPIO14 and GPIO15. The internal pull-ups stay enabled. Released reads high and pressed reads low.
+- Setup accepts one stable contact at a time and waits for release. Diagnostic keys A through Z correspond to GPIO2 through GPIO27. For example, grounding GPIO26 sends Y. The page uses physical key codes, independent of the typed character. The 15 ms stability check only applies during setup.
+- A duplicate GPIO warning means two assignments would use the same signal. Undo an incorrect step or check the wiring. Two switches sharing one GPIO cannot be distinguished independently by firmware.
+- If the cabinet turns out to have three action buttons **plus** Start per player, locate two additional independent wires. For that layout use `mamebox=probe-all` to scan BCM2 through BCM27 with pull-ups and choose **3** in the setup page. GPIO0 and GPIO1 remain reserved.
+
+The downloaded line has 16 slots. An L prefix means a grounded switch with an internal pull-up. A dash in each unused Button 3 slot keeps both Start keys in their original positions. Use the order discovered by pressing the controls. The following **example** uses table order only to illustrate the format.
+
+```text
+mamebox=L14,L4,L15,L18,L17,L27,-,L23,L22,L24,L25,L8,L13,L19,-,L26
 ```
 
-Press Ctrl+C during the delay to cancel. On Unix, SIGINT exits with 130 and SIGTERM with 143. Usage errors exit with 2 and runtime errors with 1.
+Manual H entries for other boards still request active-high inputs with pull-downs, except on GPIO2 and GPIO3. The setup page always generates L entries for this board.
 
-Logs go to stderr by default. Repeat `-v` or `-q` to change verbosity. Choose `--log-output` with stderr, stdout or a file path, `--log-format` with console or json, and `--log-color` with auto, always or never. A nonempty NO_COLOR disables color.
+The first eight entries are Player 1, then eight for Player 2. Within each player, use the order below. Key assignments follow [MAME's default arcade controls](https://docs.mamedev.org/usingmame/defaultkeys.html#default-arcade-game-controls).
 
-## Tracing
+| Switch | Player 1 | Player 2 |
+| --- | --- | --- |
+| Up | Up arrow | R |
+| Down | Down arrow | F |
+| Left | Left arrow | D |
+| Right | Right arrow | G |
+| Button 1 | Left Ctrl | A |
+| Button 2 | Left Alt | S |
+| Button 3 (optional) | Space | Q |
+| Start | 1 | 2 |
 
-Tracing defaults to `none`. Setting an endpoint alone does not enable export. Choose one exporter with `--trace-exporter` or `OTEL_TRACES_EXPORTER`. The explicit flag takes precedence. Help, version and completion do not start a tracer.
+Start uses the number row. Coin insertion remains on the host keyboard. Keep MAME focused while playing. Ctrl and Alt are real keyboard modifiers, so the desktop may intercept some shortcuts before MAME receives them.
 
-```sh
-bin/template-golang --trace-exporter=console example
-bin/template-golang --trace-exporter=otlp example
-bin/template-golang --trace-exporter=otlp --otlp-url=http://localhost:4318/v1/traces example
-OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 bin/template-golang --trace-exporter=otlp example
+## Test simultaneous keys
+
+On Linux, use `lsusb -t` to see the negotiated speed and `sudo evtest --grab` to select the MAMEbox keyboard for an exclusive input test. Use your regular keyboard to exit with Ctrl+C. A text editor cannot show the complete held state.
+
+Hold Player 1 up-right, Player 2 down-left, all four action buttons and both Starts. Expect 10 keys down if both sticks allow diagonals. Release one control at a time. Each release should affect only that key. With four-way gates, use one direction per player for eight held keys. For a raw HID capture the 10-key example gives this 16-byte input report, with no report ID.
+
+```text
+05 90 02 40 c0 00 00 00 00 00 80 04 00 00 00 00
 ```
 
-- **Console** writes spans to stderr with IDs, duration, status and attributes. Command output stays on stdout.
-- **OTLP** uses HTTP/protobuf. With an empty or omitted `--otlp-url`, the exporter selects its own endpoint.
+### Rollover and timing
 
-OTLP endpoint precedence, highest first
+- One GPIO bank read samples both players. Each switch has an independent 2,500 µs lockout after an accepted transition. The first edge passes through immediately. An opposite edge during lockout is reported at expiry if still present. Tune by appending e.g. ` debounce_us=4000` to the mapping line. Range 0 through 20000, with 0 disabling debounce.
+- The [HID bitmap](https://docs.kernel.org/hid/hidintro.html) uses a modifier byte followed by 120 bits indexed by keyboard usage. No ordering, direction suppression or six-key limit is imposed. The interface requires a host that understands HID report descriptors. Boot-only BIOS and some KVM inputs may be incompatible.
+- The DWC2 controller requests [one interrupt poll per USB service interval](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/usbspec/ns-usbspec-_usb_endpoint_descriptor), 125 µs at high speed and 1 ms at full speed. That is a request to the host. Actual input latency also includes switch behavior, host scheduling and the game. The firmware leaves a packet in flight intact and sends the latest complete state as soon as the endpoint is free. Changes too short to span a host poll can merge.
 
-1. `--otlp-url` accepts a full trace URL or adds `/v1/traces` to a bare origin.
-2. `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` specifies the full trace URL.
-3. `OTEL_EXPORTER_OTLP_ENDPOINT` specifies a base URL. The SDK appends `/v1/traces`.
-4. Without either environment variable, the Go OTLP/HTTP exporter uses its own default (currently `https://localhost:4318/v1/traces`).
+### Troubleshooting
 
-Zipkin mode (`--zipkin` or `--trace-exporter=zipkin`) sends OTLP/HTTP protobuf. Enable OTLP ingestion on the Zipkin server. The default destination is `http://localhost:9411/v1/traces`. Override it with `--otlp-url`. Zipkin mode ignores generic OTLP endpoints.
-
-Replace `--zipkin-url` with `--otlp-url`. To configure the destination through the environment, use the OTLP exporter and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` instead of `ZIPKIN_OTLP_ENDPOINT`. Only environment-configured destinations inherit OTLP authentication headers.
-
-Set `OTEL_SERVICE_NAME` to override the service name. The command span records the command name without arguments. Zerolog includes `trace_id` and `span_id` while tracing is active. Shutdown allows up to three seconds for pending spans, including after cancellation. A delivery failure emits a warning and preserves the command exit code.
-
-## Shell completion
-
-Run the command for your shell after adding the build directory to PATH. For Zsh, initialize completion with `autoload -Uz compinit && compinit` first if needed.
-
-| Shell | Load for this session |
+| ACT light after boot | Check |
 | --- | --- |
-| Bash | `source <(template-golang completion bash)` |
-| Zsh | `source <(template-golang completion zsh)` |
-| Fish | `template-golang completion fish \| source` |
+| Off | Check boot files, cable, port and host enumeration. |
+| Two flashes repeating | Missing or invalid mapping. Restore `mamebox=probe` in cmdline.txt. |
+| Three flashes | VideoCore USB power request failed. Check power and the matched boot files. |
+| Four flashes | DWC2 reset, mode switch or FIFO initialization timed out. |
+| Five flashes | USB DMA error. Power cycle and record the host USB log. |
+| Steady, no response | Confirm probe versus play mode. Reboot with all contacts open, then check wiring and polarity. |
 
-King generates scripts from the Kong command model in `cmd/template-golang/cli.go`. When adapting this template, update the module path, internal imports, appName, command directory and build paths in Makefile and .github/scripts/release.sh together.
+## Development
 
-## Releases
+The layout and checks are adapted from [SourceForgery/template-golang](https://github.com/SourceForgery/template-golang/tree/d0b75d97085c49af7045779889f4f147448ea839). The bare-metal entry point replaces its OS CLI, signal handling and tracing. The module path is `github.com/tobias-/mamebox-control`.
 
-Run `make build` and `bin/template-golang --version` to see the development version and seven-character Git revision. A plain `go build ./cmd/template-golang` uses the fallback values `dev` and `unknown`.
+Use Go 1.27.5, Make and Git. The first build downloads and compiles the matching TamaGo toolchain. To reuse an installed TamaGo compiler, pass `TAMAGO=/path/to/tamago-go/bin/go` to Make. The Pi Zero uses GOARM=5 for [software floating point on ARMv6](https://pkg.go.dev/github.com/usbarmory/tamago/board/raspberrypi). The only project assembly is for MMIO and the ARMv6 page table format.
 
-To rehearse a release locally on Linux, run `make release VERSION=v1.2.3`. This replaces `dist/` with six archives and a SHA256SUMS file. It requires Bash, Go, Git, tar, zip, unzip and sha256sum. No tag or release is created locally.
+```sh
+make build
+make tools
+export PATH="$(go env GOPATH)/bin:$PATH"
+make check
+make release
+(cd dist && sha256sum -c SHA256SUMS)
+```
 
-Pull requests build the same archives with version `dev`. Pushing a tag matching `vMAJOR.MINOR.PATCH` publishes a GitHub release with generated notes after checks and packaging pass. Linux and macOS (darwin) use tar.gz, and Windows uses ZIP. Each platform gets amd64 and arm64 binaries with CGO disabled.
+`make build` produces the linked ELF and boot image under build/. `make release` also needs Bash, curl, zip, unzip and sha256sum. It packages the firmware with [pinned Raspberry Pi boot files](https://github.com/raspberrypi/firmware/tree/5ae53961ff9a22870b45df22d8461469aedc939f/boot), verified by SHA-256, in `dist/mamebox-control_dev_pizero.zip`. Use the complete ZIP for a new card. For updates replace kernel.img only to preserve a working pin map.
 
-Verify downloaded archives with `sha256sum -c SHA256SUMS` from the directory containing all six files.
+- `cmd/mamebox` enters the firmware. `cmd/mkimage` flattens ELF load segments, clears BSS and adds a jump at 0x8000. Runtime vectors start at 0x100000 and text at 0x110000.
+- `internal/firmware` contains the Go board hooks, [VideoCore mailbox](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface), GPIO and USB drivers. The ARM image polls hardware registers directly. Host tests use a register model to exercise USB control and interrupt transfers.
+- `go test ./...` covers all 16,384 two-button states and 65,536 three-button states, pull-ups, bounce, timer wrap, USB enumeration, reconnect, endpoint backpressure and image layout. The simulator cannot verify the PHY or actual switch wiring. The [test USB ID 1209:0001](https://pid.codes/1209/0001/) is for personal development. Obtain an appropriate ID before distributing hardware.
