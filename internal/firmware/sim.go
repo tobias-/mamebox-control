@@ -24,10 +24,10 @@ func write32(addr, v uint32) {
 		pullMasks[read32(gpio+0x94)] |= v
 	case resetCtl:
 		registers[addr] = 1 << 31
-	case in0 + epInt, in1 + epInt, out0 + epInt, interrupts:
+	case in0 + epInt, in1 + epInt, in2 + epInt, in3 + epInt, out0 + epInt, out3 + epInt, interrupts:
 		registers[addr] &^= v
 	default:
-		if addr == in1 && v&disable != 0 {
+		if (addr == in1 || addr == in2 || addr == in3 || addr == out3) && v&disable != 0 {
 			v &^= enable | disable
 		}
 		registers[addr] = v
