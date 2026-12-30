@@ -37,5 +37,5 @@ SUMS
     sha256sum ./*.zip > SHA256SUMS
     sha256sum -c SHA256SUMS
 )
-mkdir -p dist
-cp "$work"/dist/* dist/
+rm -rf dist
+mv "$work/dist" dist
