@@ -74,6 +74,7 @@ func TestSerialAllocations(t *testing.T) {
 		d.update(report{byte(i)})
 		d.poll(i)
 		d.event(in1, complete)
+		d.poll(micros())
 		d.event(in3, complete)
 		d.event(in3, complete)
 	}); n != 0 || q.count != 0 {
@@ -82,6 +83,7 @@ func TestSerialAllocations(t *testing.T) {
 	for range len(q.queue) {
 		q.Info().Msg("fill")
 	}
+	d.poll(i)
 	d.poll(i)
 	if n := testing.AllocsPerRun(1000, func() {
 		i++

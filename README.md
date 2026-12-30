@@ -76,7 +76,11 @@ The default level is `info`. Add `log_level=debug` to the **same line** in `cmdl
 mamebox=probe log_level=debug
 ```
 
-The keyboard works with the port closed. The Pi holds up to 128 events, including startup messages, and drops new events when the queue is full. At `warn` or more verbose levels, an overflow warning reports the dropped count when space returns. Each poll services the keyboard first and submits at most one short serial packet of up to 63 bytes. A slow reader never makes the firmware wait for a USB transfer to finish.
+The keyboard works with the port closed. The Pi holds up to 128 events, including startup messages, and drops new events when the queue is full. At `warn` or more verbose levels, an overflow warning reports the dropped count when space returns.
+
+**Keyboard traffic has priority.** The Pi scans the switches before servicing USB, including between formatting a log line and submitting its first packet. It defers new serial traffic until a keyboard report completes or one requested HID poll interval has elapsed (125 µs at high speed, 1 ms at full speed). A newer key change queued behind that report keeps serial traffic paused until the keyboard catches up. Sustained input can delay or drop logs. USB control requests and completions still run, and the Pi never waits on the terminal.
+
+Each pass submits at most one short serial IN packet of up to 63 bytes. The [USB host schedules bulk log transfers](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-bulk-and-interrupt-transfer) using bandwidth left after periodic transfers such as keyboard interrupts. The firmware leaves packets already in flight intact.
 
 To test on hardware, open the port at `trace`, pause the reader, and repeat the simultaneous key test above. Check that releases still reach the host. Resume the reader to check for queued events. A fresh mapping downloaded from `setup.html` restores the default log level.
 

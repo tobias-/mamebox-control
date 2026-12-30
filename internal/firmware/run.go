@@ -58,9 +58,9 @@ func discover(usb *controller, mask uint32) {
 	var p probe
 	for {
 		now := micros()
-		usb.poll(now)
 		if r, changed := p.sample(^read32(levels)&mask, now); changed {
 			usb.update(r)
 		}
+		usb.poll(now)
 	}
 }

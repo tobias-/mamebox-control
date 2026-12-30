@@ -14,6 +14,7 @@ var serialEPs = [...]uint32{in2, in3, out3}
 type serialPort struct {
 	coding                 [7]byte
 	dtr, notify, notifying bool
+	rearmOUT               bool
 	halted, restart, flush byte
 	failed                 bool
 
@@ -168,14 +169,12 @@ func (d *controller) startSerial() {
 			s.flight = 0
 		case out3:
 			ctl |= 2<<18 | d.bulkSize()
+			s.rearmOUT = true
 		}
 		if s.halted&mask != 0 {
 			ctl |= epStall
 		}
 		write32(ep, ctl)
-		if ep == out3 && s.halted&mask == 0 {
-			d.armDiscard()
-		}
 	}
 }
 
@@ -217,20 +216,39 @@ func (d *controller) serialEvents(status uint32) {
 			}
 			s.flight = 0
 		case out3:
-			d.armDiscard()
+			s.rearmOUT = true
 		}
 	}
 }
 
-func (d *controller) serviceSerial() {
+// A new HID report gets the first requested poll interval (bInterval=1).
+// Keep yielding if another state is queued behind it. If the host doesn't
+// poll an idle keyboard, a lone outstanding report mustn't silence the TTY.
+func (d *controller) prioritizeHID(now uint32) bool {
+	if !d.busy {
+		return false
+	}
+	interval := uint32(125)
+	if d.speed == fullSpeed {
+		interval = 1000
+	}
+	return d.pending || now-d.lastSent < interval
+}
+
+func (d *controller) serviceSerial(now uint32) {
 	s := &d.serial
 	if s.restart != 0 {
 		d.startSerial()
 	}
-	if d.configuration == 0 || s.failed {
+	// Completions and setup still progress. Only new CDC traffic waits.
+	if d.configuration == 0 || s.failed || d.prioritizeHID(now) {
 		return
 	}
 	blocked := s.restart | s.halted
+	if s.rearmOUT && blocked&discardEP == 0 {
+		d.armDiscard()
+		s.rearmOUT = false
+	}
 	if s.notify && !s.notifying && blocked&notifyEP == 0 {
 		state := [10]byte{0xa1, 0x20, 0, 0, 1, 0, 2, 0, 0, 0} // SERIAL_STATE
 		if s.dtr {
@@ -248,8 +266,9 @@ func (d *controller) serviceSerial() {
 		if s.size == 0 {
 			d.logs.dropped++
 			d.logs.pop()
-			return
 		}
+		// Rescan switches between formatting and handing a packet to DMA.
+		return
 	}
 	// Always send a short packet, even at full speed. Bound the work to
 	// 16 uncached word writes per scan, with no trailing ZLP needed.

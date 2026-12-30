@@ -124,9 +124,12 @@ func TestCDCControl(t *testing.T) {
 func (d *controller) drainLogs(t *testing.T) []byte {
 	t.Helper()
 	var data []byte
-	for n := 0; d.serial.flight > 0; n++ {
+	for n := 0; d.logs.count > 0; n++ {
+		if d.serial.flight == 0 {
+			d.poll(micros()) // first packet follows the formatting pass
+		}
 		size := int(read32(in3+epSize) & 0x7ffff)
-		if size == 0 || size > 63 || n > 1024 || read32(in3+epDMA) != busAlias|logAddr || read32(in3)&enable == 0 {
+		if size == 0 || size != d.serial.flight || size > 63 || n > 1024 || read32(in3+epDMA) != busAlias|logAddr || read32(in3)&enable == 0 {
 			t.Fatalf("invalid serial transfer %d, size %d", n, size)
 		}
 		data = append(data, dmaBytes(logAddr, size)...)
@@ -147,6 +150,7 @@ func TestSerialBackpressure(t *testing.T) {
 		t.Fatal("logs sent before DTR")
 	}
 	d.setDTR(t, 1)
+	d.poll(micros())
 	saved := dmaBytes(logAddr, 64)
 	if d.serial.flight == 0 {
 		t.Fatal("no serial transfer")
@@ -187,6 +191,7 @@ func TestSerialCloseResetAndHalt(t *testing.T) {
 	d := serialFixture(t, 0)
 	d.logs.Info().Msg(strings.Repeat("x", 130))
 	d.setDTR(t, 1)
+	d.poll(micros())
 	d.setDTR(t, 0)
 	d.event(in3, complete)
 	if d.serial.flight != 0 || d.logs.count != 1 {
@@ -215,6 +220,8 @@ func TestSerialCloseResetAndHalt(t *testing.T) {
 		t.Fatal("lost HID state or started serial before DTR")
 	}
 	d.setDTR(t, 1)
+	d.event(in1, complete)
+	d.event(in2, complete)
 	if b := d.drainLogs(t); !json.Valid(b) || !bytes.Contains(b, bytes.Repeat([]byte("x"), 130)) {
 		t.Fatalf("partial record after reset: %s", b)
 	}
@@ -224,6 +231,7 @@ func TestSerialDMAFailure(t *testing.T) {
 	d := serialFixture(t, 0)
 	d.logs.Warn().Msg("queued")
 	d.setDTR(t, 1)
+	d.poll(micros())
 	d.event(in3, 1<<2)
 	d.update(report{2})
 	d.poll(micros())
@@ -256,5 +264,85 @@ func TestSerialReconfigurationDoesNotWait(t *testing.T) {
 	}
 	if d.serial.restart != 0 || d.serial.flush != 0 {
 		t.Fatal("serial endpoint did not resume")
+	}
+}
+
+func TestHIDPreemptsSerial(t *testing.T) {
+	d := serialFixture(t, 0)
+	d.logs.Info().Msg(strings.Repeat("x", 100))
+
+	// A serial open and a completed OUT packet must be acknowledged even
+	// when the keyboard owns the next transfer opportunity.
+	d.update(report{1})
+	d.poll(micros())
+	d.setDTR(t, 1)
+	d.event(out3, complete)
+	if !d.serial.notify || !d.serial.rearmOUT || read32(out3)&enable != 0 ||
+		read32(in2)&enable != 0 || d.serial.size != 0 {
+		t.Fatal("started CDC while waiting for the first keyboard poll")
+	}
+
+	// A pending release extends priority even past a missed host poll.
+	d.update(report{})
+	clock += 2000
+	d.poll(micros())
+	if d.serial.notifying || read32(out3)&enable != 0 || d.serial.size != 0 {
+		t.Fatal("serial overtook a queued release")
+	}
+	d.event(in1, complete)
+	if !d.busy || d.pending || read32(keysAddr) != 0 || d.serial.notifying || d.serial.size != 0 {
+		t.Fatal("did not submit the release ahead of serial")
+	}
+	d.event(in1, complete)
+	if !d.serial.notifying || read32(out3)&enable == 0 {
+		t.Fatal("deferred CDC endpoints did not resume")
+	}
+
+	// A key change between formatting and DMA must preempt even a ready
+	// packet. HID needn't wait for an earlier serial transfer to finish.
+	d.event(in2, complete)
+	if d.serial.size == 0 || d.serial.flight != 0 {
+		t.Fatal("expected a formatted but unsent log record")
+	}
+	d.update(report{2})
+	d.poll(micros())
+	if !d.busy || d.serial.flight != 0 {
+		t.Fatal("serial overtook key press")
+	}
+	d.event(in1, complete)
+	if d.serial.flight != 63 {
+		t.Fatal("log transfer did not start after HID completion")
+	}
+	first := dmaBytes(logAddr, 63)
+	d.update(report{})
+	d.event(in3, complete)
+	if !d.busy || d.serial.flight != 0 || d.serial.offset != len(first) {
+		t.Fatal("expected a serial acknowledgement and no new packet")
+	}
+	d.event(in1, complete)
+	if line := append(first, d.drainLogs(t)...); !json.Valid(line) {
+		t.Fatalf("interrupted log record %q", line)
+	}
+}
+
+func TestHIDPriorityInterval(t *testing.T) {
+	for _, tt := range []struct{ status, interval uint32 }{{0, 125}, {2, 1000}} {
+		d := serialFixture(t, tt.status)
+		d.setDTR(t, 1)
+		d.event(in2, complete)
+		d.logs.Info().Msg("keyboard not polled")
+		d.update(report{1})
+		start := ^uint32(0) - 50
+		d.poll(start)
+		d.poll(start + tt.interval - 1)
+		if !d.busy || d.serial.size != 0 || d.serial.flight != 0 {
+			t.Fatalf("serial started before %d us", tt.interval)
+		}
+		// If the host never reads the keyboard, the serial port still works.
+		d.poll(start + tt.interval)
+		d.poll(start + tt.interval + 1)
+		if !d.busy || d.serial.flight == 0 || read32(keysAddr) != 1 {
+			t.Fatalf("idle HID endpoint starved serial after %d us", tt.interval)
+		}
 	}
 }

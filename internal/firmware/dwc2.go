@@ -336,5 +336,5 @@ func (d *controller) poll(now uint32) {
 	if status&(inEvent|outEvent) != 0 {
 		d.serialEvents(status)
 	}
-	d.serviceSerial()
+	d.serviceSerial(now)
 }
