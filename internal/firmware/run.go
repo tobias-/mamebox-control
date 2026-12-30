@@ -5,20 +5,35 @@ package firmware
 // Run scans the arcade controls and services the USB device indefinitely.
 func Run() {
 	initLED()
+	cmdline := commandLine()
+	log.configure(cmdline)
 	log.Info().Msg("Starting MAMEbox")
-	w, ok := parseWiring(commandLine())
-	if !ok {
-		fault(2)
+	w, ok := parseWiring(cmdline)
+	if ok {
+		setupGPIO(&w)
 	}
-	setupGPIO(&w)
 	if !usbPower() {
 		log.Error().Msg("USB power request failed")
 		fault(3)
 	}
 	log.Debug().Msg("USB power enabled")
-	var usb controller
+	usb := controller{logs: &log}
 	if !usb.init() {
 		fault(4)
+	}
+	if !ok {
+		// Keep the TTY available for configuration errors without sampling
+		// an invalid map or blocking USB during the two-flash fault code.
+		start := micros()
+		for {
+			now := micros()
+			usb.poll(now)
+			elapsed := now - start
+			if elapsed >= 1800000 {
+				start = now
+			}
+			led(elapsed < 120000 || elapsed >= 300000 && elapsed < 420000)
+		}
 	}
 	if w.probe {
 		log.Info().Msg("Starting wiring probe")
@@ -26,7 +41,7 @@ func Run() {
 	}
 
 	log.Info().Uint32("debounce_us", w.debounce).Msg("Starting gameplay scan")
-	// The entire play loop runs on one core. No fixed scan period, log I/O,
+	// The entire play loop runs on one core. No fixed scan period,
 	// heap allocations, sleeping, goroutines or waiting for the host to poll.
 	var panel scanner
 	for {

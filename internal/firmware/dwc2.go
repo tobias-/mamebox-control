@@ -1,7 +1,7 @@
 package firmware
 
-// BCM2835 Synopsys DWC2 in device mode, internal buffer DMA. Only endpoint
-// zero (control, both directions) and endpoint 1 (interrupt IN) are used.
+// BCM2835 Synopsys DWC2 in device mode, internal buffer DMA. EP0 handles
+// control, EP1 the keyboard, EP2 CDC notifications and EP3 serial data.
 // The CPU polls the interrupt status registers; no IRQ handler is installed.
 const (
 	busAlias   = 0x40000000
@@ -14,6 +14,11 @@ const (
 	devCtl     = core + 0x804
 	in0        = core + 0x900
 	in1        = core + 0x920
+	in2        = core + 0x940
+	in3        = core + 0x960
+	out3       = core + 0xb60
+	devStatus  = core + 0x808
+	fullSpeed  = 1
 	out0       = core + 0xb00
 
 	epInt          = 8
@@ -38,15 +43,24 @@ const (
 
 	// Private uncached memory below RamStart, clear of the mailbox. Never
 	// change a packet after handing its storage to the DMA engine.
-	rxAddr   = 0x22000
-	txAddr   = 0x22100
-	keysAddr = 0x22200
+	rxAddr      = 0x22000
+	txAddr      = 0x22100
+	keysAddr    = 0x22200
+	notifyAddr  = 0x22300
+	logAddr     = 0x22400
+	discardAddr = 0x22500 // 512 bytes
 )
 
 type controller struct {
 	keyboard
-	busy   bool
-	dataIN bool
+	busy      bool
+	dataIN    bool
+	more      []byte
+	response  [2]byte // reusable storage for short control replies
+	codingOUT bool
+	speed     byte // 0 for high speed, 1 for full speed
+	serial    serialPort
+	logs      *serialLogger
 }
 
 func waitReg(reg, mask, value uint32) bool {
@@ -93,20 +107,20 @@ func (d *controller) init() bool {
 	write32(devConfig, 2<<18) // high speed, address zero
 
 	// FIFO sizes and starts are in 32-bit words. 512 RX, 64 EP0 IN,
-	// 64 per dedicated TX FIFO. Remaining SRAM is reserved for DMA.
+	// 128 per dedicated TX FIFO for 512-byte high-speed bulk packets.
 	write32(core+0x24, 512)
 	write32(core+0x28, 64<<16|512)
 	for i := uint32(0); i < 7; i++ {
-		write32(core+0x104+i*4, 64<<16|(576+i*64))
+		write32(core+0x104+i*4, 128<<16|(576+i*128))
 	}
-	write32(core+0x5c, 1024<<16|4080)
+	write32(core+0x5c, 1472<<16|4080)
 	write32(ahbConfig, 1<<5|1<<4) // DMA, wait for AXI writes
 	if !flush(1<<4) || !flush(1<<5|16<<6) {
 		return false
 	}
 	write32(core+0x810, complete|1<<2|1<<3) // IN completion, AHB error, timeout
 	write32(core+0x814, complete|1<<2|setupDone)
-	write32(core+0x81c, 1<<16|3) // EP0 OUT + EP0/1 IN
+	write32(core+0x81c, 0x09<<16|0x0f) // EP0/3 OUT + EP0..3 IN
 	write32(interrupts, ^uint32(0))
 	write32(core+0x18, busReset|enumDone|inEvent|outEvent)
 	write32(devCtl, 0) // connect
@@ -118,7 +132,11 @@ func (d *controller) reset() {
 	log.Debug().Msg("USB bus reset")
 	// Keep the GPIO state across host resets, including buttons held
 	// through enumeration. SET_CONFIGURATION schedules a fresh report.
-	*d = controller{keyboard: keyboard{current: d.current}}
+	*d = controller{keyboard: keyboard{current: d.current}, logs: d.logs}
+	for _, ep := range serialEPs {
+		write32(ep, 0)
+		write32(ep+epInt, ^uint32(0))
+	}
 	led(false)
 	write32(devConfig, read32(devConfig)&^addrMask)
 	write32(out0, setNAK)
@@ -149,12 +167,12 @@ func send(ep, addr uint32, data []byte) {
 		write32(addr+uint32(i), word)
 	}
 	size := uint32(onePacket | len(data))
-	if ep == in1 {
+	if ep == in1 || ep == in2 {
 		size |= 1 << 29 // one transaction per interrupt service interval
 	}
 	write32(ep+epSize, size)
 	write32(ep+epDMA, busAlias|addr)
-	write32(ep, read32(ep)&^epStall|enable|clearNAK)
+	write32(ep, read32(ep)&^(epStall|setNAK)|enable|clearNAK)
 }
 
 func (d *controller) configure() {
@@ -181,6 +199,7 @@ func (d *controller) configure() {
 
 func (d *controller) handleSetup() {
 	a, b := read32(rxAddr), read32(rxAddr+4)
+	d.more, d.codingOUT = nil, false
 	s := setup{byte(a), byte(a >> 8), uint16(a >> 16), uint16(b), uint16(b >> 16)}
 	log.Debug().Uint8("type", s.kind).Uint8("request", s.request).Uint16("value", s.value).
 		Uint16("index", s.index).Uint16("length", s.length).Msg("USB control request")
@@ -200,8 +219,44 @@ func (d *controller) handleSetup() {
 		log.Debug().Uint16("address", s.value).Msg("Set USB address")
 	case setEndpoint:
 		d.configure()
+		if s.kind == 0 && s.request == 9 { // SET_CONFIGURATION resets all interfaces
+			d.serial = serialPort{
+				coding:  [7]byte{0, 0xc2, 1, 0, 0, 0, 8}, // 115200 8N1
+				restart: allSerial,
+			}
+			d.stopSerial()
+		}
+	case setSerial:
+		d.stopSerial()
+	case readCoding:
+		d.codingOUT = true
+		write32(out0+epSize, onePacket|64)
+		write32(out0+epDMA, busAlias|rxAddr)
+		write32(out0, enable|clearNAK|epActive)
+		return
 	}
-	send(in0, txAddr, data)
+	d.sendControl(data)
+}
+
+// EP0 DMA handles one USB packet at a time. The composite configuration
+// spans two packets, but a host can also request only its nine-byte header.
+func (d *controller) sendControl(data []byte) {
+	n := min(len(data), 64)
+	d.more = data[n:]
+	send(in0, txAddr, data[:n])
+}
+
+func (d *controller) finishCoding() {
+	d.codingOUT = false
+	if read32(out0+epSize)&0x7f != 64-7 {
+		write32(in0, epActive|epStall)
+		receiveSetup()
+		return
+	}
+	a, b := read32(rxAddr), read32(rxAddr+4)
+	d.serial.coding = [7]byte{byte(a), byte(a >> 8), byte(a >> 16), byte(a >> 24), byte(b), byte(b >> 8), byte(b >> 16)}
+	log.Debug().Uint32("baud", a).Msg("Set virtual serial line coding")
+	send(in0, txAddr, nil)
 }
 
 func (d *controller) poll(now uint32) {
@@ -214,7 +269,12 @@ func (d *controller) poll(now uint32) {
 	if status&enumDone != 0 {
 		write32(interrupts, enumDone)
 		write32(devCtl, 1<<8|1<<10) // clear global IN and OUT NAK
-		log.Debug().Uint32("at_us", now).Msg("USB speed negotiated")
+		if read32(devStatus)&6 != 0 {
+			d.speed = fullSpeed
+		} else {
+			d.speed = 0
+		}
+		log.Debug().Uint32("at_us", now).Bool("high_speed", d.speed == 0).Msg("USB speed negotiated")
 	}
 	if status&inEvent != 0 {
 		ctrl, keys := read32(in0+epInt), read32(in1+epInt)
@@ -229,7 +289,9 @@ func (d *controller) poll(now uint32) {
 			d.dataIN = false
 			receiveSetup()
 		} else if ctrl&complete != 0 {
-			if d.dataIN {
+			if len(d.more) != 0 {
+				d.sendControl(d.more)
+			} else if d.dataIN {
 				// IN data has been read. Receive the host's OUT status ZLP.
 				d.dataIN = false
 				write32(out0+epSize, onePacket)
@@ -259,7 +321,11 @@ func (d *controller) poll(now uint32) {
 		if event&setupDone != 0 {
 			d.handleSetup()
 		} else if event&complete != 0 {
-			receiveSetup()
+			if d.codingOUT {
+				d.finishCoding()
+			} else {
+				receiveSetup()
+			}
 		}
 	}
 	if !d.busy && d.due(now) {
@@ -267,4 +333,8 @@ func (d *controller) poll(now uint32) {
 		log.Trace().Uint32("at_us", now).Bool("pending", d.pending).Msg("Submitted HID report")
 		d.busy, d.pending, d.lastSent = true, false, now
 	}
+	if status&(inEvent|outEvent) != 0 {
+		d.serialEvents(status)
+	}
+	d.serviceSerial()
 }

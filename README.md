@@ -8,7 +8,7 @@ A bare-metal USB keyboard for an original Raspberry Pi Zero v1.3 (BCM2835, ARMv6
 
 1. **Check the daughterboard with power disconnected.** Check that the black wire at physical pin 6 is the common ground and each normally open switch connects its signal to that ground when pressed. A continuity meter can check this with the board disconnected. Look for controller chips or a scanned matrix before using this direct switch configuration. Never connect 5 V to a GPIO. See the [Pi Zero v1.3 schematic](https://datasheets.raspberrypi.com/rpizero/raspberry-pi-zero-reduced-schematics.pdf) and [GPIO reference](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#gpio).
 2. Unzip the Pi Zero release on your computer. Copy its contents to the root of an empty FAT32 microSD card with an MBR partition table. Keep the unpacked copy on the computer. The card should contain `bootcode.bin`, `start.elf`, `fixup.dat`, `config.txt`, `cmdline.txt` and `kernel.img` together at the top level. Safely eject it.
-3. For an initial USB check, you can leave the daughterboard off. With the card installed, connect a normal data-capable micro-USB cable to the [port marked USB closest to HDMI](https://pip-assets.raspberrypi.com/categories/685-app-notes-guides-whitepapers/documents/RP-009276-WP-1-Using%20OTG%20mode%20on%20Raspberry%20Pi%20SBCs.pdf). Leave PWR IN empty. The host should see a keyboard called **MAMEbox**. A steady green ACT light means the host selected the USB configuration.
+3. For an initial USB check, you can leave the daughterboard off. With the card installed, connect a normal data-capable micro-USB cable to the [port marked USB closest to HDMI](https://pip-assets.raspberrypi.com/categories/685-app-notes-guides-whitepapers/documents/RP-009276-WP-1-Using%20OTG%20mode%20on%20Raspberry%20Pi%20SBCs.pdf). Leave PWR IN empty. The host should see the **MAMEbox** keyboard and a USB serial port on the same cable. A steady green ACT light means the host selected the USB configuration.
 4. Unplug the Pi before fitting the verified daughterboard. Open **setup.html** from your computer in a browser. Reconnect the Pi with all switches released and sticks centered until the green light stays on. Click **Start mapping**. Briefly hold and release each requested control by itself. Use straight directions during setup. The page uses physical key codes, so avoid typing on your regular keyboard. The page works offline.
 5. Check the 14 GPIO numbers against the wiring. Expand **Daughterboard wiring and detected controls** to see board holes, header positions, colors and assignments. Click **Download cmdline.txt**, unplug the Pi, then replace the file of that name on the card. Eject the card and reboot. The Pi now sends MAME keys. Repeat setup any time by restoring the single line `mamebox=probe`.
 
@@ -60,15 +60,35 @@ Hold Player 1 up-right, Player 2 down-left, all four action buttons and both Sta
 - The [HID bitmap](https://docs.kernel.org/hid/hidintro.html) uses a modifier byte followed by 120 bits indexed by keyboard usage. No ordering, direction suppression or six-key limit is imposed. The interface requires a host that understands HID report descriptors. Boot-only BIOS and some KVM inputs may be incompatible.
 - The DWC2 controller requests [one interrupt poll per USB service interval](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/usbspec/ns-usbspec-_usb_endpoint_descriptor), 125 µs at high speed and 1 ms at full speed. That is a request to the host. Actual input latency also includes switch behavior, host scheduling and the game. The firmware leaves a packet in flight intact and sends the latest complete state as soon as the endpoint is free. Changes too short to span a host poll can merge.
 
+## Read the USB serial log
+
+The Pi exposes a [CDC ACM serial port](https://docs.kernel.org/usb/acm.html) next to the keyboard. It uses the same USB data cable and leaves GPIO14 and GPIO15 available for switches. The port sends one JSON event per line. It ignores incoming data.
+
+Open the port in a serial terminal that asserts DTR. The initial setting is 115200 baud, 8N1. The virtual baud rate has no effect on USB throughput. On Linux, select the new `/dev/ttyACM*` device. On macOS look for `/dev/cu.usbmodem*`, and on Windows select the new COM port. For example, with [pySerial](https://pyserial.readthedocs.io/en/latest/tools.html) installed on Linux, run
+
+```sh
+python3 -m serial.tools.miniterm /dev/ttyACM0 115200
+```
+
+The default level is `info`. Add `log_level=debug` to the **same line** in `cmdline.txt` for pin mapping and USB setup details. Use `trace` for switch changes and HID transfers during play. Use `off` to silence the serial log. Reboot after edits. For example, to identify switches during setup, use
+
+```text
+mamebox=probe log_level=debug
+```
+
+The keyboard works with the port closed. The Pi holds up to 128 events, including startup messages, and drops new events when the queue is full. At `warn` or more verbose levels, an overflow warning reports the dropped count when space returns. Each poll services the keyboard first and submits at most one short serial packet of up to 63 bytes. A slow reader never makes the firmware wait for a USB transfer to finish.
+
+To test on hardware, open the port at `trace`, pause the reader, and repeat the simultaneous key test above. Check that releases still reach the host. Resume the reader to check for queued events. A fresh mapping downloaded from `setup.html` restores the default log level.
+
 ### Troubleshooting
 
 | ACT light after boot | Check |
 | --- | --- |
 | Off | Check boot files, cable, port and host enumeration. |
-| Two flashes repeating | Missing or invalid mapping. Restore `mamebox=probe` in cmdline.txt. |
+| Two flashes repeating | Missing or invalid mapping. Read the serial error if USB is available. Restore `mamebox=probe` in cmdline.txt. |
 | Three flashes | VideoCore USB power request failed. Check power and the matched boot files. |
 | Four flashes | DWC2 reset, mode switch or FIFO initialization timed out. |
-| Five flashes | USB DMA error. Power cycle and record the host USB log. |
+| Five flashes | USB control or keyboard DMA error. Power cycle and record the host USB log. |
 | Steady, no response | Confirm probe versus play mode. Reboot with all contacts open, then check wiring and polarity. |
 
 ## Development
@@ -89,12 +109,12 @@ make release
 `make build` produces the linked ELF and boot image under build/. `make release` also needs Bash, curl, zip, unzip and sha256sum. It packages the firmware with [pinned Raspberry Pi boot files](https://github.com/raspberrypi/firmware/tree/5ae53961ff9a22870b45df22d8461469aedc939f/boot), verified by SHA-256, in `dist/mamebox-control_dev_pizero.zip`. Use the complete ZIP for a new card. For updates replace kernel.img only to preserve a working pin map.
 
 - `cmd/mamebox` enters the firmware. `cmd/mkimage` flattens ELF load segments, clears BSS and adds a jump at 0x8000. Runtime vectors start at 0x100000 and text at 0x110000.
-- `internal/firmware` contains the Go board hooks, [VideoCore mailbox](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface), GPIO and USB drivers. The ARM image polls hardware registers directly. Host tests use a register model to exercise USB control and interrupt transfers.
+- `internal/firmware` contains the Go board hooks, [VideoCore mailbox](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface), GPIO and USB drivers. The ARM image polls hardware registers directly. Host tests use a register model to exercise USB control, interrupt and bulk transfers.
 - `go test ./...` covers all 16,384 two-button states and 65,536 three-button states, pull-ups, bounce, timer wrap, USB enumeration, reconnect, endpoint backpressure and image layout. The simulator cannot verify the PHY or actual switch wiring. The [test USB ID 1209:0001](https://pid.codes/1209/0001/) is for personal development. Obtain an appropriate ID before distributing hardware.
 
 ### Logging
 
-The Pi build compiles away the Zerolog-style calls. It keeps GPIO14 and GPIO15 available as switch inputs and uses the ACT light for fault codes. Only the host simulator and `mkimage` read `MAMEBOX_LOG`. They use `zerolog.Nop()` by default. Set a minimum level for JSON diagnostics on stderr. Build errors remain visible with logging off.
+The Pi queues the fields used by the firmware’s Zerolog calls in fixed storage. Formatting happens after the keyboard has been serviced. The ACT light still reports faults that prevent USB startup. The host simulator and `mkimage` use `zerolog.Nop()` by default. Set `MAMEBOX_LOG` to enable JSON diagnostics on stderr for these tools. Build errors remain visible with host logging off.
 
 ```sh
 MAMEBOX_LOG=info make build
@@ -110,4 +130,4 @@ MAMEBOX_LOG=trace go test -count=1 -v -run TestIndependentDebounceAndTimerWrap .
 | `debug` | Pin assignments, probe results, USB setup requests and ELF details |
 | `trace` | Accepted switch changes, HID transfers and ELF segments |
 
-Use focused tests at `trace`. The exhaustive rollover tests generate thousands of switch transitions. Idle polling produces no events. Set `MAMEBOX_LOG=off` or unset it to disable diagnostics.
+On the host, use focused tests at `trace`. The exhaustive rollover tests generate thousands of switch transitions. Idle polling produces no events. Set `MAMEBOX_LOG=off` or unset it to disable diagnostics.
