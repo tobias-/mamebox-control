@@ -44,12 +44,14 @@ func parseWiring(cmdline string) (w wiring, ok bool) {
 		switch name {
 		case "mamebox":
 			if mapping != "" {
+				log.Error().Msg("Duplicate mamebox mapping")
 				return w, false
 			}
 			mapping = value
 		case "debounce_us":
 			n, err := strconv.ParseUint(value, 10, 32)
 			if err != nil || n > 20000 {
+				log.Error().Msg("Debounce must be between 0 and 20000 microseconds")
 				return w, false
 			}
 			w.debounce = uint32(n)
@@ -61,10 +63,12 @@ func parseWiring(cmdline string) (w wiring, ok bool) {
 			w.mask = header
 		}
 		w.low, w.probe = w.mask, true
+		log.Debug().Uint32("gpio_mask", w.mask).Msg("Selected probe inputs")
 		return w, true
 	}
 	pins := strings.Split(mapping, ",")
 	if len(pins) != len(w.pins) {
+		log.Error().Int("slots", len(pins)).Msg("Expected 16 control slots in mamebox mapping")
 		return w, false
 	}
 	for i, s := range pins {
@@ -72,15 +76,18 @@ func parseWiring(cmdline string) (w wiring, ok bool) {
 			continue // leave this control unassigned without shifting later keys
 		}
 		if len(s) < 2 || (s[0] != 'H' && s[0] != 'L') {
+			log.Error().Int("slot", i).Msg("Expected L or H followed by a GPIO number")
 			return w, false
 		}
 		pin, err := strconv.ParseUint(s[1:], 10, 8)
 		bit := uint32(1) << pin
 		if err != nil || header&bit == 0 || w.mask&bit != 0 {
+			log.Error().Int("slot", i).Msg("Invalid or duplicate GPIO in mapping")
 			return w, false
 		}
 		// BCM2 and 3 have physical pull-ups on the Pi.
 		if s[0] == 'H' && pin < 4 {
+			log.Error().Int("slot", i).Uint8("gpio", uint8(pin)).Msg("GPIO has a fixed pull-up")
 			return w, false
 		}
 		w.pins[i] = uint8(pin)
@@ -88,8 +95,14 @@ func parseWiring(cmdline string) (w wiring, ok bool) {
 		if s[0] == 'L' {
 			w.low |= bit
 		}
+		log.Debug().Int("slot", i).Uint8("gpio", uint8(pin)).Bool("active_low", s[0] == 'L').
+			Msg("Mapped control")
 	}
-	return w, w.mask != 0
+	if w.mask == 0 {
+		log.Error().Msg("No controls assigned")
+		return w, false
+	}
+	return w, true
 }
 
 func (w *wiring) encode(pressed uint32) (r report) {
@@ -125,6 +138,8 @@ func (s *scanner) sample(w *wiring, levels, now uint32) bool {
 	for m := changed; m != 0; m &= m - 1 {
 		s.since[bits.TrailingZeros32(m)] = now
 	}
+	log.Trace().Uint32("at_us", now).Uint32("changed", changed).Uint32("pressed", s.pressed).
+		Msg("Accepted switch changes")
 	return true
 }
 
@@ -145,6 +160,7 @@ func (p *probe) sample(pressed, now uint32) (report, bool) {
 	}
 	if pressed == 0 {
 		p.held = false
+		log.Debug().Uint32("at_us", now).Msg("Probe returned to neutral")
 		return report{}, true
 	}
 	if bits.OnesCount32(pressed) != 1 {
@@ -152,6 +168,8 @@ func (p *probe) sample(pressed, now uint32) (report, bool) {
 	}
 	p.held = true
 	var r report
-	r.press(byte(4 + bits.TrailingZeros32(pressed) - 2)) // GPIO2..27 => A..Z
+	pin := bits.TrailingZeros32(pressed)
+	log.Debug().Uint32("at_us", now).Int("gpio", pin).Msg("Probe identified switch")
+	r.press(byte(4 + pin - 2)) // GPIO2..27 => A..Z
 	return r, true
 }

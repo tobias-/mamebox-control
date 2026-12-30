@@ -30,4 +30,6 @@ func setupGPIO(w *wiring) {
 	setPull(w.mask&^w.low, pullDown)
 	setPull(w.low, pullUp)
 	waitUS(2000)
+	log.Info().Bool("probe", w.probe).Uint32("gpio_mask", w.mask).Msg("GPIO inputs ready")
+	log.Debug().Uint32("pull_up", w.low).Uint32("pull_down", w.mask&^w.low).Msg("Applied GPIO pulls")
 }

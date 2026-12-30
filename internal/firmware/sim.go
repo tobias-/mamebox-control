@@ -2,6 +2,14 @@
 
 package firmware
 
+import (
+	"os"
+
+	"github.com/tobias-/mamebox-control/internal/logging"
+)
+
+var log = logging.New(os.Stderr)
+
 // A small register model for host tests. Hardware status is injected by
 // the tests, allowing EP0 control transfers and EP1 backpressure to overlap.
 var registers = map[uint32]uint32{}

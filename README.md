@@ -91,3 +91,23 @@ make release
 - `cmd/mamebox` enters the firmware. `cmd/mkimage` flattens ELF load segments, clears BSS and adds a jump at 0x8000. Runtime vectors start at 0x100000 and text at 0x110000.
 - `internal/firmware` contains the Go board hooks, [VideoCore mailbox](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface), GPIO and USB drivers. The ARM image polls hardware registers directly. Host tests use a register model to exercise USB control and interrupt transfers.
 - `go test ./...` covers all 16,384 two-button states and 65,536 three-button states, pull-ups, bounce, timer wrap, USB enumeration, reconnect, endpoint backpressure and image layout. The simulator cannot verify the PHY or actual switch wiring. The [test USB ID 1209:0001](https://pid.codes/1209/0001/) is for personal development. Obtain an appropriate ID before distributing hardware.
+
+### Logging
+
+The Pi build compiles away the Zerolog-style calls. It keeps GPIO14 and GPIO15 available as switch inputs and uses the ACT light for fault codes. Only the host simulator and `mkimage` read `MAMEBOX_LOG`. They use `zerolog.Nop()` by default. Set a minimum level for JSON diagnostics on stderr. Build errors remain visible with logging off.
+
+```sh
+MAMEBOX_LOG=info make build
+MAMEBOX_LOG=debug go test -count=1 -v -run TestEnumerationAndRollover ./internal/firmware
+MAMEBOX_LOG=trace go test -count=1 -v -run TestIndependentDebounceAndTimerWrap ./internal/firmware
+```
+
+| Level | Events |
+| --- | --- |
+| `error` | Invalid wiring, controller failures and image build errors |
+| `warn` | Recoverable USB timeouts and retries |
+| `info` | GPIO readiness, USB configuration and completed images |
+| `debug` | Pin assignments, probe results, USB setup requests and ELF details |
+| `trace` | Accepted switch changes, HID transfers and ELF segments |
+
+Use focused tests at `trace`. The exhaustive rollover tests generate thousands of switch transitions. Idle polling produces no events. Set `MAMEBOX_LOG=off` or unset it to disable diagnostics.

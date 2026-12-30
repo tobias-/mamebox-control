@@ -120,6 +120,7 @@ func (k *keyboard) control(s setup) ([]byte, action) {
 		}
 		k.configuration = byte(s.value)
 		k.halted, k.pending = false, true
+		log.Info().Uint8("configuration", k.configuration).Msg("Host selected USB configuration")
 		return nil, setEndpoint
 	case 0x810a:
 		data = []byte{0} // GET_INTERFACE
@@ -134,6 +135,7 @@ func (k *keyboard) control(s setup) ([]byte, action) {
 			return nil, stall
 		}
 		k.halted, k.pending = s.request == 3, true
+		log.Debug().Bool("halted", k.halted).Msg("Host changed endpoint halt")
 		return nil, setEndpoint
 	case 0xa101: // GET_REPORT
 		if s.value != 0x0100 {
@@ -147,6 +149,7 @@ func (k *keyboard) control(s setup) ([]byte, action) {
 			return nil, stall
 		}
 		k.idle = byte(s.value >> 8)
+		log.Debug().Int("idle_ms", int(k.idle)*4).Msg("Set HID idle interval")
 	default:
 		return nil, stall
 	}

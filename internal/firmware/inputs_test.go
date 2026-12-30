@@ -4,6 +4,8 @@ import (
 	"math/bits"
 	"strings"
 	"testing"
+
+	"github.com/rs/zerolog"
 )
 
 const example = "mamebox=H4,L17,H27,L22,H5,L6,H13,L19,H26,L18,H23,L24,H25,L12,H16,L20"
@@ -160,6 +162,7 @@ func TestProbe(t *testing.T) {
 }
 
 func TestScanAllocations(t *testing.T) {
+	useLogger(t, zerolog.Nop())
 	w, _ := parseWiring(example)
 	var s scanner
 	var k keyboard

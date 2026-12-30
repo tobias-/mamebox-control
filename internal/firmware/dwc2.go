@@ -51,8 +51,10 @@ type controller struct {
 
 func waitReg(reg, mask, value uint32) bool {
 	start := micros()
-	for read32(reg)&mask != value {
+	for current := read32(reg); current&mask != value; current = read32(reg) {
 		if micros()-start > 10000 {
+			log.Error().Uint32("register", reg).Uint32("mask", mask).
+				Uint32("expected", value).Uint32("actual", current).Msg("USB register wait timed out")
 			return false
 		}
 	}
@@ -67,6 +69,7 @@ func flush(cmd uint32) bool {
 }
 
 func (d *controller) init() bool {
+	log.Debug().Msg("Resetting DWC2 controller")
 	write32(ahbConfig, 0)
 	if !waitReg(resetCtl, 1<<31, 1<<31) {
 		return false
@@ -83,6 +86,7 @@ func (d *controller) init() bool {
 	if !waitReg(interrupts, 1, 0) {
 		return false
 	}
+	log.Debug().Msg("DWC2 entered peripheral mode")
 	write32(core+0xe00, 0) // ungate PHY
 	write32(devCtl, softDisconnect)
 	waitUS(40000)
@@ -106,10 +110,12 @@ func (d *controller) init() bool {
 	write32(interrupts, ^uint32(0))
 	write32(core+0x18, busReset|enumDone|inEvent|outEvent)
 	write32(devCtl, 0) // connect
+	log.Info().Msg("USB device ready for enumeration")
 	return true
 }
 
 func (d *controller) reset() {
+	log.Debug().Msg("USB bus reset")
 	// Keep the GPIO state across host resets, including buttons held
 	// through enumeration. SET_CONFIGURATION schedules a fresh report.
 	*d = controller{keyboard: keyboard{current: d.current}}
@@ -169,15 +175,21 @@ func (d *controller) configure() {
 	}
 	write32(in1, ctl)
 	led(d.configuration != 0)
+	log.Debug().Bool("halted", d.halted).Uint8("configuration", d.configuration).
+		Msg("Configured HID interrupt endpoint")
 }
 
 func (d *controller) handleSetup() {
 	a, b := read32(rxAddr), read32(rxAddr+4)
 	s := setup{byte(a), byte(a >> 8), uint16(a >> 16), uint16(b), uint16(b >> 16)}
+	log.Debug().Uint8("type", s.kind).Uint8("request", s.request).Uint16("value", s.value).
+		Uint16("index", s.index).Uint16("length", s.length).Msg("USB control request")
 	d.dataIN = s.kind&0x80 != 0 && s.length != 0
 	data, what := d.control(s)
 	switch what {
 	case stall:
+		// Hosts routinely probe for optional descriptors during enumeration.
+		log.Debug().Uint8("request", s.request).Uint16("value", s.value).Msg("Stalled unsupported control request")
 		d.dataIN = false
 		write32(in0, epActive|epStall)
 		receiveSetup()
@@ -185,6 +197,7 @@ func (d *controller) handleSetup() {
 	case setAddress:
 		// DWC2 applies this address after the IN status packet.
 		write32(devConfig, read32(devConfig)&^addrMask|uint32(s.value)<<4)
+		log.Debug().Uint16("address", s.value).Msg("Set USB address")
 	case setEndpoint:
 		d.configure()
 	}
@@ -201,15 +214,18 @@ func (d *controller) poll(now uint32) {
 	if status&enumDone != 0 {
 		write32(interrupts, enumDone)
 		write32(devCtl, 1<<8|1<<10) // clear global IN and OUT NAK
+		log.Debug().Uint32("at_us", now).Msg("USB speed negotiated")
 	}
 	if status&inEvent != 0 {
 		ctrl, keys := read32(in0+epInt), read32(in1+epInt)
 		write32(in0+epInt, ctrl)
 		write32(in1+epInt, keys)
 		if (ctrl|keys)&(1<<2) != 0 {
+			log.Error().Uint32("ep0_status", ctrl).Uint32("ep1_status", keys).Msg("USB IN DMA error")
 			fault(5)
 		}
 		if ctrl&(1<<3) != 0 {
+			log.Warn().Uint32("at_us", now).Msg("Control IN timed out, rearming setup")
 			d.dataIN = false
 			receiveSetup()
 		} else if ctrl&complete != 0 {
@@ -226,7 +242,10 @@ func (d *controller) poll(now uint32) {
 		if keys&(complete|1<<3) != 0 {
 			d.busy = false
 			if keys&(1<<3) != 0 {
+				log.Warn().Uint32("at_us", now).Msg("HID transfer timed out, retrying latest report")
 				d.pending = true
+			} else {
+				log.Trace().Uint32("at_us", now).Msg("HID transfer complete")
 			}
 		}
 	}
@@ -234,6 +253,7 @@ func (d *controller) poll(now uint32) {
 		event := read32(out0 + epInt)
 		write32(out0+epInt, event)
 		if event&(1<<2) != 0 {
+			log.Error().Uint32("ep0_status", event).Msg("USB OUT DMA error")
 			fault(5)
 		}
 		if event&setupDone != 0 {
@@ -244,6 +264,7 @@ func (d *controller) poll(now uint32) {
 	}
 	if !d.busy && d.due(now) {
 		send(in1, keysAddr, d.current[:])
+		log.Trace().Uint32("at_us", now).Bool("pending", d.pending).Msg("Submitted HID report")
 		d.busy, d.pending, d.lastSent = true, false, now
 	}
 }

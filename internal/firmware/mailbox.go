@@ -21,12 +21,14 @@ func property(tag, size uint32) (uint32, bool) {
 	start := micros()
 	for read32(mbox+0x38)&(1<<31) != 0 {
 		if micros()-start > 500000 {
+			log.Error().Uint32("tag", tag).Msg("Mailbox write timed out")
 			return 0, false
 		}
 	}
 	write32(mbox+0x20, token)
 	for {
 		if micros()-start > 500000 {
+			log.Error().Uint32("tag", tag).Msg("Mailbox response timed out")
 			return 0, false
 		}
 		if read32(mbox+0x18)&(1<<30) == 0 && read32(mbox) == token {
@@ -35,7 +37,13 @@ func property(tag, size uint32) (uint32, bool) {
 	}
 	response := read32(message + 16)
 	length := response & 0x7fffffff
-	return length, read32(message+4) == 0x80000000 && response>>31 == 1 && length <= size
+	status := read32(message + 4)
+	ok := status == 0x80000000 && response>>31 == 1 && length <= size
+	if !ok {
+		log.Error().Uint32("tag", tag).Uint32("status", status).Uint32("response", response).
+			Msg("Invalid mailbox response")
+	}
+	return length, ok
 }
 
 func usbPower() bool {
