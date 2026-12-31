@@ -9,6 +9,8 @@ import (
 // A setup session owns the switches until save, cancel or disconnect.
 // The live mapping stays intact while the candidate is being built.
 type panel struct {
+	transfer     *upload
+	boot         bootManager
 	w            wiring
 	play         scanner
 	probe        probe
@@ -143,7 +145,7 @@ func (z *wizard) sample(raw, now uint32) string {
 	return ""
 }
 
-const setupHelp = "Type setup for two buttons per player, or setup 3 for three. During setup use undo, cancel or save.\r\n"
+const setupHelp = "Type setup for two buttons per player, or setup 3 for three. During setup use undo, cancel or save.\r\nFirmware: version, upload, rollback, cancel, reboot.\r\n"
 
 func (p *panel) finish(s *serialPort, msg string) {
 	s.interactive = false
@@ -222,12 +224,24 @@ func (p *panel) configure(d *controller, now uint32) {
 }
 
 func (p *panel) scan(d *controller, now uint32) {
-	if p.setup.mask != 0 || d.serial.cmd != 0 {
+	if p.boot.trial && p.boot.vol != nil {
+		p.boot.confirm(now, d.hidOK && d.configuration == 1 && !d.halted && !d.serial.failed && p.storageError == "")
+	}
+	if p.setup.mask == 0 && (d.serial.z != nil || p.transfer != nil || d.serial.cmd != 0 || p.boot.restarting || d.serial.draining) {
+		p.updates(&d.serial, now)
+	}
+	// USB can receive a new command while updates is writing to the SD
+	// card. Leave firmware commands for the next scan.
+	if p.setup.mask != 0 || (d.serial.cmd != 0 && d.serial.cmd <= cmdHelp) {
 		p.configure(d, now)
 		if p.setup.mask != 0 {
 			return
 		}
 	}
+	p.gameplay(d, now)
+}
+
+func (p *panel) gameplay(d *controller, now uint32) {
 	w := &p.w
 	if w.mask == 0 {
 		// Two flashes while the console stays available to repair a map.

@@ -47,8 +47,8 @@ func (m pinMap) wiring(debounce uint32) wiring {
 
 // Keep partition addresses out of the settings codec.
 type mapStore interface {
-	readSlot(index int, data *sector) bool
-	writeSlot(index int, data *sector) bool
+	readSettings(*[2]sector) (int, bool)
+	replaceSettings(current int, data *sector) string
 }
 
 type mapFile struct {
@@ -64,22 +64,29 @@ var le = binary.LittleEndian
 const settingsCapacity = 508 - 18
 
 func (f *mapFile) load(file mapStore) string {
-	*f = mapFile{current: -1}
-	var data sector
-	for i := range 2 {
-		if !file.readSlot(i, &data) {
-			return "SD read failed."
-		}
-		candidate, ok := decodeSlot(&data)
-		if ok && (f.current < 0 || candidate.version > f.version) {
-			candidate.current = i
-			*f = candidate
-		}
+	var records [2]sector
+	n, ok := file.readSettings(&records)
+	if !ok {
+		return "SD read failed."
 	}
+	*f = newest(records[:n])
 	if f.current < 0 {
 		return "MAMEBOX.CFG is invalid."
 	}
 	return ""
+}
+
+// Older LittleFS and FAT installations used two generations in one file.
+func newest(records []sector) mapFile {
+	f := mapFile{current: -1}
+	for i := range records {
+		candidate, ok := decodeSlot(&records[i])
+		if ok && (f.current < 0 || candidate.version > f.version) {
+			f = candidate
+			f.current = i
+		}
+	}
+	return f
 }
 
 // First-boot import and normal loads accept exactly the same generations.
@@ -121,21 +128,13 @@ func saveMap(file mapStore, pins pinMap) string {
 	if err != nil || len(payload) > settingsCapacity {
 		return "Cannot encode settings in one MAMEBOX.CFG sector."
 	}
-	var data, check sector
-	slot := 1 - f.current
-	// Do not overwrite an unexpected sector even if the other copy is valid.
-	if !file.readSlot(slot, &check) || string(check[:8]) != mapMagic {
-		return "Missing MAMEBOX.CFG sector signature."
-	}
+	var data sector
 	copy(data[:], mapMagic)
 	le.PutUint64(data[8:], f.version+1)
 	le.PutUint16(data[16:18], uint16(len(payload)))
 	copy(data[18:508], payload)
 	le.PutUint32(data[508:], crc32.ChecksumIEEE(data[:508]))
-	if !file.writeSlot(slot, &data) || !file.readSlot(slot, &check) || check != data {
-		return "SD write or verification failed."
-	}
-	return ""
+	return file.replaceSettings(f.current, &data)
 }
 
 // Legacy cards keep the two sectors preallocated in the boot volume.
@@ -144,14 +143,21 @@ type fatMap struct {
 	slots [2]uint32
 }
 
-func (f fatMap) readSlot(i int, data *sector) bool {
-	return f.card.read(f.slots[i], data)
+func (f fatMap) readSettings(records *[2]sector) (int, bool) {
+	return 2, f.card.read(f.slots[0], &records[0]) && f.card.read(f.slots[1], &records[1])
 }
 
-func (f fatMap) writeSlot(i int, data *sector) bool {
-	// Refuse to write if the volume layout changed since boot.
+func (f fatMap) replaceSettings(current int, data *sector) string {
 	slots, ok := locateMap(f.card)
-	return ok && slots == f.slots && f.card.write(slots[i], data)
+	var check sector
+	lba := f.slots[1-current]
+	if !ok || slots != f.slots || !f.card.read(lba, &check) || string(check[:8]) != mapMagic {
+		return "Missing MAMEBOX.CFG sector signature."
+	}
+	if !f.card.write(lba, data) || !f.card.read(lba, &check) || check != *data {
+		return "SD write or verification failed."
+	}
+	return ""
 }
 
 // Only FAT32 with 512-byte sectors is supported. Accept a partitioned card

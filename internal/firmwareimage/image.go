@@ -1,0 +1,58 @@
+// Package firmwareimage defines the Pi Zero boot and update file format.
+// The FAT kernel and the serial update are the same flat ARM image.
+package firmwareimage
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+)
+
+// Load and size bounds describe the flat BCM2835 image.
+const (
+	Load    = 0x8000
+	MaxSize = 0x1000000 - Load
+	MinSize = 0x110000 - Load + 4
+	// Handoff is zero on disk. Only the loader sets it in the RAM copy.
+	Handoff = 20
+	magic   = "MBOXPI01"
+	digest  = 24
+)
+
+var le = binary.LittleEndian
+
+// Seal writes the board, boot ABI, size and digest into the unused gap
+// between the entry stub and the ELF segments. It is not a signature.
+func Seal(img []byte) {
+	copy(img[8:], magic)
+	le.PutUint32(img[16:], uint32(len(img)))
+	le.PutUint32(img[Handoff:], 0)
+	sum := checksum(img, nil)
+	copy(img[digest:], sum[:])
+}
+
+func checksum(img []byte, poll func()) [sha256.Size]byte {
+	h := sha256.New()
+	h.Write(img[:digest])
+	for data := img[digest+sha256.Size:]; len(data) > 0; {
+		n := min(1024, len(data))
+		h.Write(data[:n])
+		data = data[n:]
+		if poll != nil {
+			poll()
+		}
+	}
+	return [sha256.Size]byte(h.Sum(nil))
+}
+
+// Valid rejects wrong targets, truncated files and invalid entry points.
+// An optional poll callback keeps the USB keyboard responsive while hashing.
+func Valid(img []byte, poll func()) bool {
+	if len(img) < MinSize || len(img) > MaxSize || len(img)%4 != 0 ||
+		le.Uint32(img) != 0xe51ff004 || string(img[8:16]) != magic ||
+		le.Uint32(img[16:]) != uint32(len(img)) || le.Uint32(img[Handoff:]) != 0 {
+		return false
+	}
+	entry := le.Uint32(img[4:])
+	return entry >= 0x110000 && entry%4 == 0 && entry <= Load+uint32(len(img))-4 &&
+		[sha256.Size]byte(img[digest:]) == checksum(img, poll)
+}

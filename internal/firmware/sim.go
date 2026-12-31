@@ -37,3 +37,6 @@ func micros() uint32   { clock++; return clock }
 func waitUS(us uint32) { clock += us }
 func led(_ bool)       {}
 func fault(n int)      { panic(n) }
+
+func stopWatchdog() {}
+func reboot()       { panic("reboot") }

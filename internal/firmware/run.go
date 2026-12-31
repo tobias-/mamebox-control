@@ -14,6 +14,7 @@ func Run() {
 		card = &sd
 	}
 	p := bootPanel(cmdline, card)
+	p.selectFirmware()
 	if !usbPower() {
 		log.Error().Msg("USB power request failed")
 		fault(3)
@@ -23,7 +24,10 @@ func Run() {
 	if !usb.init() {
 		fault(4)
 	}
-	sd.usb = &usb
+	sd.usb, sd.panel = &usb, &p
+	if p.boot.vol != nil {
+		p.boot.vol.poll = func() { sd.service(micros()) }
+	}
 	if p.w.probe {
 		log.Info().Msg("Starting wiring probe")
 	} else if p.w.mask != 0 {

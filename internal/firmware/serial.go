@@ -267,7 +267,7 @@ func (d *controller) serviceSerial(now uint32) {
 	blocked := s.restart | s.halted
 	if s.rearmOUT && blocked&commandEP == 0 {
 		if s.rxPos < s.rxSize {
-			s.receiveWord()
+			s.receiveWord(now)
 		}
 		if s.rxPos == s.rxSize {
 			d.armCommands()
@@ -286,12 +286,15 @@ func (d *controller) serviceSerial(now uint32) {
 	if !s.dtr || s.flight != 0 || blocked&logEP != 0 {
 		return
 	}
+	if s.size == 0 && s.z != nil && s.z.Reply != "" {
+		s.reply, s.z.Reply = s.z.Reply, ""
+	}
 	if s.size == 0 && s.reply != "" {
 		s.size = copy(s.line[:], s.reply)
 		s.sendingReply, s.reply = true, ""
 	}
 	if s.size == 0 {
-		if s.interactive || s.cmd != 0 || d.logs == nil || d.logs.count == 0 {
+		if s.z != nil || s.interactive || s.cmd != 0 || d.logs == nil || d.logs.count == 0 {
 			return
 		}
 		s.size = d.logs.queue[d.logs.head].encode(&s.line)

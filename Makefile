@@ -2,6 +2,7 @@
 BINARY ?= $(notdir $(shell go list -m))
 VERSION ?= dev
 REVISION := $(shell git rev-parse --verify HEAD 2>/dev/null | cut -c1-7)
+FIRMWARE := $(shell go list -m)/internal/firmware
 TAMAGO ?= build/tamago
 PI_GO = GOOS=tamago GOOSPKG=github.com/usbarmory/tamago GOARCH=arm GOARM=5 CGO_ENABLED=0 $(TAMAGO)
 .PHONY: build clean fmt-check lint test vet vuln check tools release
@@ -10,7 +11,7 @@ build:
 	mkdir -p build/boot
 	go build -o build/tamago github.com/usbarmory/tamago/cmd/tamago
 	$(PI_GO) vet ./cmd/mamebox
-	$(PI_GO) build -trimpath -ldflags '-T 0x110000 -R 0x1000' -o build/mamebox.elf ./cmd/mamebox
+	$(PI_GO) build -trimpath -ldflags '-T 0x110000 -R 0x1000 -X $(FIRMWARE).buildVersion=$(VERSION) -X $(FIRMWARE).buildRevision=$(or $(REVISION),unknown)' -o build/mamebox.elf ./cmd/mamebox
 	go run ./cmd/mkimage build/mamebox.elf build/boot/kernel.img
 	cp config.txt cmdline.txt build/boot/
 	for i in 1 2; do printf MAMEBOX1 | dd bs=512 count=1 conv=sync status=none; done > build/boot/MAMEBOX.CFG

@@ -22,6 +22,7 @@ const (
 
 type sdCard struct {
 	usb          *controller
+	panel        *panel
 	highCapacity bool
 }
 
@@ -40,9 +41,17 @@ func (c *sdCard) wait(reg, mask, want uint32) bool {
 			return false
 		}
 		if c.usb != nil {
-			c.usb.poll(now)
+			c.service(now)
 		}
 	}
+}
+
+// Do not reenter setup or filesystem code during a transfer.
+func (c *sdCard) service(now uint32) {
+	if c.panel.setup.mask == 0 {
+		c.panel.gameplay(c.usb, now)
+	}
+	c.usb.poll(now)
 }
 
 func (c *sdCard) clock(div uint32) bool {
@@ -153,6 +162,9 @@ func (c *sdCard) read(lba uint32, data *sector) bool  { return c.transfer(lba, d
 func (c *sdCard) write(lba uint32, data *sector) bool { return c.transfer(lba, data, true) }
 
 func (c *sdCard) transfer(lba uint32, data *sector, write bool) bool {
+	if c.usb != nil {
+		c.service(micros())
+	}
 	if !c.highCapacity {
 		if lba > ^uint32(0)/512 {
 			return false

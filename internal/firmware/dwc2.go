@@ -54,6 +54,7 @@ const (
 type controller struct {
 	keyboard
 	busy      bool
+	hidOK     bool
 	dataIN    bool
 	more      []byte
 	response  [2]byte // reusable storage for short control replies
@@ -176,6 +177,7 @@ func send(ep, addr uint32, data []byte) {
 }
 
 func (d *controller) configure() {
+	d.hidOK = false
 	if read32(in1)&enable != 0 {
 		write32(in1, read32(in1)|setNAK|disable)
 		if !waitReg(in1, enable, 0) || !flush(1<<5|1<<6) {
@@ -307,6 +309,7 @@ func (d *controller) poll(now uint32) {
 				log.Warn().Uint32("at_us", now).Msg("HID transfer timed out, retrying latest report")
 				d.pending = true
 			} else {
+				d.hidOK = true
 				log.Trace().Uint32("at_us", now).Msg("HID transfer complete")
 			}
 		}

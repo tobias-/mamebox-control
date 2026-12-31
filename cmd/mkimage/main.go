@@ -8,10 +8,11 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/tobias-/mamebox-control/internal/firmwareimage"
 	"github.com/tobias-/mamebox-control/internal/logging"
 )
 
-const load = 0x8000
+const load = firmwareimage.Load
 
 var log = logging.New(os.Stderr)
 
@@ -73,7 +74,7 @@ func image(f *elf.File) ([]byte, error) {
 	if !entryOK {
 		return nil, errors.New("invalid entry point")
 	}
-	img := make([]byte, end-load)                  // Includes zero-filled BSS.
+	img := make([]byte, (end-load+3)&^3)           // Includes zero-filled BSS.
 	binary.LittleEndian.PutUint32(img, 0xe51ff004) // LDR pc, [pc, #-4]
 	binary.LittleEndian.PutUint32(img[4:], uint32(f.Entry))
 	for _, p := range f.Progs {
@@ -82,6 +83,10 @@ func image(f *elf.File) ([]byte, error) {
 				return nil, err
 			}
 		}
+	}
+	firmwareimage.Seal(img)
+	if !firmwareimage.Valid(img, nil) {
+		return nil, errors.New("invalid firmware image")
 	}
 	return img, nil
 }

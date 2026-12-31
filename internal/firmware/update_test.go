@@ -1,0 +1,496 @@
+package firmware
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/soypat/lfs"
+	"github.com/tobias-/mamebox-control/internal/firmwareimage"
+)
+
+func testImage(id byte) []byte {
+	img := make([]byte, firmwareimage.MinSize+1024)
+	le.PutUint32(img, 0xe51ff004)
+	le.PutUint32(img[4:], 0x110000)
+	for i := range 1024 {
+		img[len(img)-1-i] = byte(i) + id
+	}
+	firmwareimage.Seal(img)
+	return img
+}
+
+func onCard(t *testing.T, card blockDevice) panel {
+	t.Helper()
+	p := bootPanel("mamebox=probe", card)
+	if p.storageError != "" {
+		t.Fatal(p.storageError)
+	}
+	return p
+}
+
+func bootTest(t *testing.T, card blockDevice) (panel, []byte) {
+	t.Helper()
+	p := onCard(t, card)
+	img := p.boot.choose(p.settings.(*volume), 0)
+	if img != nil {
+		handoff := le.Uint32(img[firmwareimage.Handoff:])
+		le.PutUint32(img[firmwareimage.Handoff:], 0)
+		if !firmwareimage.Valid(img, nil) {
+			t.Fatal("invalid handoff")
+		}
+		p = onCard(t, card)
+		if p.boot.choose(p.settings.(*volume), handoff) != nil {
+			t.Fatal("recursive boot")
+		}
+	}
+	return p, img
+}
+
+// Run the real sender through simulated EP3 DMA, including packet splits,
+// OUT backpressure and the same foreground loop as the Pi.
+func sendFirmware(t *testing.T, p *panel, path string, prompt bool) {
+	t.Helper()
+	sz, err := exec.LookPath("sz")
+	if err != nil {
+		t.Skip("install lrzsz for interoperability tests")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	args := []string{"-bq", path}
+	speed := uint32(0)
+	if prompt {
+		args = append([]string{"-o"}, args...)
+		speed = 2
+	}
+	cmd := exec.CommandContext(ctx, sz, args...)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	d := serialFixture(t, speed)
+	d.logs = nil
+	p.w = testMap.wiring(0)
+	registers[levels] = header
+	d.setDTR(t, 1)
+	d.event(in2, complete)
+	s := &d.serial
+	var messages strings.Builder
+	var pressed, released bool
+	tick := func() {
+		clock += 5
+		registers[levels] = header
+		if p.transfer != nil && p.transfer.file != nil && !pressed {
+			registers[levels] &^= 1 << testMap[0]
+		}
+		p.scan(d, clock)
+		d.poll(clock)
+		if d.busy {
+			if p.transfer != nil && p.transfer.file != nil {
+				if d.current != (report{}) {
+					pressed = true
+				} else if pressed {
+					released = true
+				}
+			}
+			d.event(in1, complete)
+		}
+		if s.flight > 0 {
+			response := dmaBytes(logAddr, s.flight)
+			if bytes.HasPrefix(response, []byte("**")) {
+				if _, err := in.Write(response); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				messages.Write(response)
+			}
+			d.event(in3, complete)
+		}
+	}
+	sendBytes := func(b []byte) {
+		for len(b) > 0 {
+			packet := b[:min(len(b), int(d.bulkSize()))]
+			for i := 0; i < len(packet); i += 4 {
+				var word [4]byte
+				copy(word[:], packet[i:])
+				registers[commandAddr+uint32(i)] = le.Uint32(word[:])
+			}
+			registers[out3+epSize] = d.bulkSize() - uint32(len(packet))
+			d.event(out3, complete)
+			for i := 0; s.rearmOUT || i < 2; i++ {
+				if i > 4096 {
+					t.Fatal("OUT wedged")
+				}
+				tick()
+			}
+			tick()
+			b = b[len(packet):]
+		}
+	}
+	if prompt {
+		sendBytes([]byte("upload\r\n"))
+	}
+	buf := make([]byte, 8192)
+	for {
+		n, err := out.Read(buf)
+		sendBytes(buf[:n])
+		if err != nil {
+			break
+		}
+	}
+	if err = cmd.Wait(); err != nil {
+		t.Fatalf("%v %q", err, messages.String())
+	}
+	for range 10 {
+		tick()
+	}
+	if p.boot.next == noSlot || p.boot.restarting || !strings.Contains(messages.String(), "next boot") {
+		t.Fatalf("no selection or premature reboot: %q %+v", messages.String(), p.boot)
+	}
+	if !pressed || !released {
+		t.Fatal("HID press or release missed during upload")
+	}
+}
+
+func TestSerialFirmware(t *testing.T) {
+	for _, prompt := range []bool{false, true} {
+		c := newSD()
+		p, _ := bootTest(t, c)
+		want := testImage(9)
+		path := filepath.Join(t.TempDir(), "kernel.img")
+		if err := os.WriteFile(path, want, 0600); err != nil {
+			t.Fatal(err)
+		}
+		sendFirmware(t, &p, path, prompt)
+		if p.boot.running != factory || p.boot.active != factory {
+			t.Fatal("live firmware changed")
+		}
+		var info lfs.FileInfo
+		if p.boot.vol.fs.Stat(uploadTemp, &info) == nil {
+			t.Fatal("stale upload")
+		}
+		q, got := bootTest(t, c)
+		if !q.boot.trial || !bytes.Equal(got, want) {
+			t.Fatal("trial did not start")
+		}
+	}
+}
+
+func stage(t *testing.T, m *bootManager, img []byte) string {
+	t.Helper()
+	var f lfs.File
+	if err := m.vol.fs.OpenFile(&f, uploadTemp, lfs.Create|lfs.WriteOnly|lfs.Truncate); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := f.Write(img); err != nil || n != len(img) {
+		t.Fatalf("stage %d: %v", n, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return m.install()
+}
+
+func confirmTest(t *testing.T, p *panel) {
+	t.Helper()
+	d := &controller{}
+	d.configuration = 1
+	p.scan(d, 1)
+	p.scan(d, 4000000)
+	if !p.boot.trial {
+		t.Fatal("unacknowledged keyboard confirmed trial")
+	}
+	d.hidOK = true
+	p.scan(d, 4000001)
+	p.scan(d, 7000001)
+	if p.boot.trial || p.boot.active != p.boot.running {
+		t.Fatal("healthy trial was not committed")
+	}
+}
+
+func TestTrialRollback(t *testing.T) {
+	c := newSD()
+	p, _ := bootTest(t, c)
+	a, b := testImage(1), testImage(2)
+	if msg := stage(t, &p.boot, a); p.boot.next != slotA {
+		t.Fatal(msg)
+	}
+	// Simulate a reset before the trial firmware has entered Go.
+	if handed := p.boot.choose(p.settings.(*volume), 0); handed == nil {
+		t.Fatal("trial not loaded")
+	}
+	p, got := bootTest(t, c)
+	if got != nil || p.boot.active != factory || p.boot.trial {
+		t.Fatal("did not recover from failure before entry")
+	}
+	stage(t, &p.boot, a)
+	p, _ = bootTest(t, c)
+	confirmTest(t, &p)
+	stage(t, &p.boot, b)
+	p, got = bootTest(t, c)
+	if !bytes.Equal(got, b) || !p.boot.trial {
+		t.Fatal("second trial failed")
+	}
+	p, got = bootTest(t, c)
+	if !bytes.Equal(got, a) || p.boot.trial {
+		t.Fatal("failed trial did not return to first image")
+	}
+	stage(t, &p.boot, b)
+	p, _ = bootTest(t, c)
+	confirmTest(t, &p)
+	p, got = bootTest(t, c)
+	if !bytes.Equal(got, b) || p.boot.previous != slotA {
+		t.Fatal("confirmation not durable")
+	}
+	d := &controller{}
+	command := func(line string) string {
+		for _, c := range []byte(line + "\r") {
+			d.serial.feed(c)
+		}
+		p.scan(d, 100)
+		return d.serial.reply
+	}
+	if msg := command("rollback"); p.boot.next != slotA || p.boot.restarting || p.boot.running != slotB {
+		t.Fatal(msg)
+	}
+	if msg := command("version"); !strings.Contains(msg, "running=B.img") || !strings.Contains(msg, "next=A.img") {
+		t.Fatal(msg)
+	}
+	command("cancel")
+	if p.boot.next != noSlot {
+		t.Fatal("cancel failed")
+	}
+	command("rollback")
+	p, got = bootTest(t, c)
+	if !p.boot.trial || !bytes.Equal(got, a) {
+		t.Fatal("manual rollback did not try previous")
+	}
+	confirmTest(t, &p)
+	command("rollback")
+	p, got = bootTest(t, c)
+	if !p.boot.trial || !bytes.Equal(got, b) {
+		t.Fatal("could not return to second firmware")
+	}
+}
+
+func TestRollbackToFactory(t *testing.T) {
+	c := newSD()
+	p, _ := bootTest(t, c)
+	stage(t, &p.boot, testImage(3))
+	p, _ = bootTest(t, c)
+	confirmTest(t, &p)
+	s := serialPort{}
+	s.cmd = cmdRollback
+	p.updates(&s, 1)
+	if p.boot.next != factory || p.boot.running != slotA {
+		t.Fatal(s.reply)
+	}
+	p, img := bootTest(t, c)
+	if img != nil || !p.boot.trial || p.boot.running != factory {
+		t.Fatal("factory trial missing")
+	}
+	confirmTest(t, &p)
+	p, _ = bootTest(t, c)
+	if p.boot.active != factory || p.boot.previous != slotA {
+		t.Fatal("factory selection lost")
+	}
+}
+
+func TestRejectInvalidAndInterruptedUpdate(t *testing.T) {
+	c := newSD()
+	p, _ := bootTest(t, c)
+	bad := testImage(5)
+	bad[len(bad)-1] ^= 1
+	stage(t, &p.boot, bad)
+	var info lfs.FileInfo
+	if p.boot.vol.fs.Stat(slotA.name(), &info) == nil || p.boot.next != noSlot {
+		t.Fatal("invalid staging image reached a slot")
+	}
+	img := testImage(3)
+	stage(t, &p.boot, img)
+	p, _ = bootTest(t, c)
+	confirmTest(t, &p)
+	// Interrupt copying the next image before selection is changed.
+	var f lfs.File
+	v := p.boot.vol
+	if err := v.fs.OpenFile(&f, uploadTemp, lfs.Create|lfs.WriteOnly); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(testImage(8)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c.failAfter = len(c.writes) + 20
+	p.boot.install()
+	c.failAfter = -1
+	p, got := bootTest(t, c)
+	if !bytes.Equal(got, img) || p.boot.trial || p.boot.next != noSlot {
+		t.Fatal("partial copy selected")
+	}
+	if p.boot.vol.fs.Stat(uploadTemp, &info) == nil {
+		t.Fatal("orphaned temporary image")
+	}
+}
+
+func TestAtomicSettings(t *testing.T) {
+	first := testMap
+	other := first
+	other[0], other[1] = other[1], other[0]
+	fresh := func() *sparseCard {
+		c := newSD()
+		p, _ := bootTest(t, c)
+		if reason := saveMap(p.settings, first); reason != "" {
+			t.Fatal(reason)
+		}
+		return c
+	}
+	c := fresh()
+	p, _ := bootTest(t, c)
+	before := len(c.writes)
+	if reason := saveMap(p.settings, other); reason != "" {
+		t.Fatal(reason)
+	}
+	for cut := range len(c.writes) - before {
+		s := fresh()
+		q, _ := bootTest(t, s)
+		s.failAfter = len(s.writes) + cut
+		saveMap(q.settings, other)
+		s.failAfter = -1
+		q, _ = bootTest(t, s)
+		if q.w.pins != first && q.w.pins != other {
+			t.Fatalf("lost settings at write %d", cut)
+		}
+		var info lfs.FileInfo
+		if q.boot.vol.fs.Stat(settingsName, &info) != nil || info.Size() != 512 || q.boot.vol.fs.Stat(configTemp, &info) == nil {
+			t.Fatalf("unexpected settings files after write %d", cut)
+		}
+	}
+}
+
+func TestUpgradeSettings(t *testing.T) {
+	c := newSD()
+	p, _ := bootTest(t, c)
+	old := newCard()
+	file, reason := legacySettings(old)
+	if reason != "" || saveMap(file, testMap) != "" {
+		t.Fatal("cannot make legacy settings")
+	}
+	future := addFutureSetting(old.sectors[nextSlot])
+	var f lfs.File
+	if err := p.boot.vol.fs.OpenFile(&f, settingsName, lfs.WriteOnly|lfs.Truncate); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(append(old.sectors[firstSlot][:], old.sectors[nextSlot][:]...)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = bootTest(t, c)
+	var cfg mapFile
+	var info lfs.FileInfo
+	if p.boot.vol.fs.Stat(settingsName, &info) != nil || info.Size() != 512 || cfg.load(p.settings) != "" || cfg.pins != testMap || !bytes.Equal(cfg.config.ProtoReflect().GetUnknown(), future) {
+		t.Fatal("old config not migrated")
+	}
+}
+
+func TestUploadCancellation(t *testing.T) {
+	for _, how := range []string{"DTR", "timeout", "reset", "cancel"} {
+		t.Run(how, func(t *testing.T) {
+			c := newSD()
+			p, _ := bootTest(t, c)
+			d := serialFixture(t, 0)
+			d.logs = nil
+			d.setDTR(t, 1)
+			s := &d.serial
+			s.cmd = cmdUpload
+			p.scan(d, clock)
+			p.scan(d, clock)
+			if p.transfer == nil || s.z == nil {
+				t.Fatal("no session")
+			}
+			f := new(lfs.File)
+			v := p.boot.vol
+			if err := v.fs.OpenFile(f, uploadTemp, lfs.Create|lfs.WriteOnly); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.Write([]byte("partial image")); err != nil {
+				t.Fatal(err)
+			}
+			p.transfer.file = f
+			switch how {
+			case "DTR":
+				d.setDTR(t, 0)
+			case "timeout":
+				clock += 60000001
+			case "reset":
+				d.reset()
+			case "cancel":
+				s.z.Feed(3)
+			}
+			p.scan(d, clock)
+			var info lfs.FileInfo
+			if p.transfer != nil || v.fs.Stat(uploadTemp, &info) == nil || p.boot.next != noSlot {
+				t.Fatal("did not clean up cancelled transfer")
+			}
+		})
+	}
+}
+
+func TestCleanOwnedTempFilesOnly(t *testing.T) {
+	c := newSD()
+	p, _ := bootTest(t, c)
+	for _, path := range []string{bootTemp, configTemp, uploadTemp, "/tmp/unrelated"} {
+		var f lfs.File
+		if err := p.boot.vol.fs.OpenFile(&f, path, lfs.WriteOnly|lfs.Create); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, _ = bootTest(t, c)
+	var info lfs.FileInfo
+	for _, path := range []string{bootTemp, configTemp, uploadTemp} {
+		if p.boot.vol.fs.Stat(path, &info) == nil {
+			t.Fatal("left over " + path)
+		}
+	}
+	if p.boot.vol.fs.Stat("/tmp/unrelated", &info) != nil {
+		t.Fatal("removed unrelated file")
+	}
+}
+
+func TestRecheckImageAtBoot(t *testing.T) {
+	c := newSD()
+	p, _ := bootTest(t, c)
+	stage(t, &p.boot, testImage(1))
+	var f lfs.File
+	if err := p.boot.vol.fs.OpenFile(&f, slotA.name(), lfs.WriteOnly); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt([]byte("bad"), 4096); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p, img := bootTest(t, c)
+	if img != nil || p.boot.trial || p.boot.running != factory || p.boot.next != noSlot {
+		t.Fatal("ran damaged image")
+	}
+}

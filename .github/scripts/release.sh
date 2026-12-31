@@ -14,6 +14,7 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/dist" "$work/card"
+cp build/boot/kernel.img "$work/dist/${name}_${version}_kernel.img"
 cp build/boot/{kernel.img,config.txt,cmdline.txt,MAMEBOX.CFG} setup.html README.md "$work/card/"
 cp "$(go env GOROOT)/LICENSE" "$work/card/LICENSE-Go.txt"
 cp "$(go list -m -f '{{.Dir}}' github.com/usbarmory/tamago)/LICENSE" "$work/card/LICENSE-TamaGo.txt"
@@ -62,7 +63,7 @@ gzip -nc "$image" > "$work/dist/${name}_${version}_pizero.img.gz"
 (
     cd "$work/dist"
     gzip -t ./*.img.gz
-    sha256sum ./*.zip ./*.img.gz > SHA256SUMS
+    sha256sum ./*.zip ./*.img.gz ./*_kernel.img > SHA256SUMS
     sha256sum -c SHA256SUMS
 )
 rm -rf dist
