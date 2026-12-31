@@ -99,13 +99,9 @@ func led(on bool) {
 }
 
 func fault(n int) {
+	var signal faultSignal
 	for {
-		for range n {
-			led(true)
-			waitUS(120000)
-			led(false)
-			waitUS(180000)
-		}
-		waitUS(1200000)
+		led(signal.light(n, micros()))
+		waitUS(signal.hold)
 	}
 }
