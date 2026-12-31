@@ -15,7 +15,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/dist" "$work/card"
 cp build/kernel.img "$work/dist/${name}_${version}_kernel.img"
-cp build/boot/{loader.bin,kernel_[abc].img,config.txt,cmdline.txt,MAMEBOX.CFG} setup.html README.md "$work/card/"
+cp build/boot/{loader.bin,kernel_[abc].img,config.txt,cmdline.txt,LFS.TXT,MAMEBOX.CFG} setup.html README.md "$work/card/"
 cp "$(go env GOROOT)/LICENSE" "$work/card/LICENSE-Go.txt"
 cp "$(go list -m -f '{{.Dir}}' github.com/usbarmory/tamago)/LICENSE" "$work/card/LICENSE-TamaGo.txt"
 cp "$(go list -m -f '{{.Dir}}' github.com/soypat/lfs)/LICENSE" "$work/card/LICENSE-LittleFS.txt"
@@ -56,7 +56,7 @@ rm "$work/card/MAMEBOX.CFG"
 mcopy -i "$work/boot.fat" "$work/card/"* ::/
 fsck.fat -n "$work/boot.fat"
 dd if="$work/boot.fat" of="$image" bs=1M seek=1 conv=notrunc status=none
-for file in loader.bin kernel_{a,b,c}.img config.txt; do
+for file in loader.bin kernel_{a,b,c}.img config.txt LFS.TXT; do
     mcopy -i "$image@@1048576" "::/$file" "$work/$file"
     cmp "build/boot/$file" "$work/$file"
 done

@@ -3,6 +3,7 @@
 package firmwareimage
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 )
@@ -67,4 +68,23 @@ func Valid(img []byte, poll func()) bool {
 	entry := le.Uint32(img[4:])
 	return entry >= 0x110000 && entry%4 == 0 && entry <= Load+uint32(len(img))-4 &&
 		[sha256.Size]byte(img[digest:]) == checksum(img, poll)
+}
+
+// SetBuild stores optional diagnostic labels in the unused gap before
+// sealing. Older selectors already cover this region with the digest.
+func SetBuild(img []byte, version, revision string) {
+	if len(img) < MinSize || len(version) > 24 || len(revision) > 24 {
+		return
+	}
+	clear(img[64:112])
+	copy(img[64:88], version)
+	copy(img[88:112], revision)
+}
+
+// Build returns empty labels for older, zero-filled images.
+func Build(img []byte) (string, string) {
+	if len(img) < MinSize {
+		return "", ""
+	}
+	return string(bytes.TrimRight(img[64:88], "\x00")), string(bytes.TrimRight(img[88:112], "\x00"))
 }

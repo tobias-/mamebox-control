@@ -15,7 +15,7 @@ build:
 	$(PI_GO) build -tags bootselector -trimpath -ldflags '-T 0x110000 -R 0x1000' -o build/selector.elf ./cmd/selector
 	go run ./cmd/mkimage -loader build/selector.elf build/boot/loader.bin
 	$(PI_GO) build -trimpath -ldflags '-T 0x110000 -R 0x1000 -X $(FIRMWARE).buildVersion=$(VERSION) -X $(FIRMWARE).buildRevision=$(or $(REVISION),unknown)' -o build/mamebox.elf ./cmd/mamebox
-	go run ./cmd/mkimage build/mamebox.elf build/kernel.img
+	MAMEBOX_VERSION="$(VERSION)" MAMEBOX_REVISION="$(or $(REVISION),unknown)" go run ./cmd/mkimage build/mamebox.elf build/kernel.img
 	rm -f build/boot/kernel.img
 	for slot in a b c; do \
 		file="build/boot/kernel_$$slot.img"; \
@@ -23,7 +23,7 @@ build:
 		printf 'KERNEL_%sIMG' "$$slot" | tr a-z A-Z | dd of="$$file" bs=512 seek=32767 conv=notrunc status=none || exit 1; \
 	done
 	dd if=build/kernel.img of=build/boot/kernel_a.img bs=1M conv=notrunc status=none
-	cp config.txt cmdline.txt build/boot/
+	cp config.txt cmdline.txt LFS.TXT build/boot/
 	for i in 1 2; do printf MAMEBOX1 | dd bs=512 count=1 conv=sync status=none; done > build/boot/MAMEBOX.CFG
 
 clean:

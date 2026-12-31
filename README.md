@@ -117,10 +117,15 @@ On Linux, close any other terminal using the port. With `lrzsz` installed, you c
 | Command | Effect |
 | --- | --- |
 | `version` | Show running version, Git revision, slot, trial status, confirmed image, previous image and next boot. |
+| `history` | Show the last 16 upload and rollback attempts, newest first. |
 | `upload` | Request a ZMODEM send from the host. |
 | `rollback` | Schedule the previous image for one trial on the next boot. Available after the first successful update. |
 | `cancel` | Clear a pending boot choice, or cancel the current setup wizard. |
 | `reboot` | Restart the Pi explicitly. |
+
+The USB serial command `history` reads `history.log` on LittleFS. Each entry identifies the source build and slots. New uploads include target version and Git revision when available. Older images may show unknown labels. A queued trial stays pending until confirmation, cancellation or a return to the original slot. An unconfirmed trial can mean a skipped image, reset or power loss. The selector cannot distinguish all causes. History is best effort. A power cut, storage failure or older firmware can leave a missing or stale entry. Boot selection never depends on the log.
+
+For read-only Linux access after first boot, see [LFS.TXT](LFS.TXT) on the FAT32 partition or in the release ZIP. Existing cards can use the instructions without reflashing.
 
 ### Trial boot and rollback
 

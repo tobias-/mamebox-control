@@ -47,6 +47,7 @@ func run(args []string) error {
 	}
 	// Only application kernels can be installed over the serial port.
 	if !loader {
+		firmwareimage.SetBuild(img, os.Getenv("MAMEBOX_VERSION"), os.Getenv("MAMEBOX_REVISION"))
 		firmwareimage.Seal(img)
 		if !firmwareimage.Valid(img, nil) {
 			return errors.New("invalid firmware image")

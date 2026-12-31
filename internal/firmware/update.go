@@ -3,6 +3,8 @@
 package firmware
 
 import (
+	"strings"
+
 	"github.com/soypat/lfs"
 	"github.com/tobias-/mamebox-control/internal/firmwareimage"
 	"github.com/tobias-/mamebox-control/internal/zmodem"
@@ -16,13 +18,32 @@ type upload struct {
 }
 
 func (m *bootManager) queue(id slot) string {
+	return m.queueBuild(id, "")
+}
+
+func (m *bootManager) queueBuild(id slot, target string) string {
+	if m.vol == nil {
+		return "Cannot verify boot selection. Check the SD card.\r\n"
+	}
+	rows, readable := m.historyRows()
 	s := m.selection
 	s.next = id
 	if !m.publish(s) {
 		return "Cannot verify boot selection. Check the SD card.\r\n"
 	}
 	if id == noSlot {
+		if readable && len(rows) > 0 && strings.HasSuffix(rows[0], " pending") {
+			rows[0] = strings.TrimSuffix(rows[0], " pending") + " cancelled"
+			m.saveHistory(rows)
+		}
 		return "Pending trial cancelled.\r\n"
+	}
+	if readable {
+		kind := "upload"
+		if id == m.previous {
+			kind = "rollback"
+		}
+		m.addHistory(rows, id, kind, target+"pending")
 	}
 	return "Selected " + id.name() + " for next boot. Type reboot or power cycle when ready.\r\n"
 }
@@ -58,6 +79,8 @@ func (p *panel) updates(s *serialPort, now uint32) {
 	}
 	cmd := s.cmd
 	switch cmd {
+	case cmdHistory:
+		s.reply = m.history()
 	case cmdVersion:
 		s.reply = m.status()
 	case cmdReboot:
@@ -156,6 +179,7 @@ func (p *panel) abortUpload(s *serialPort, reason string) {
 		}
 	}
 	p.boot.vol.discardUpload()
+	p.boot.attempt(p.boot.spare(), "upload", reason)
 	if s.z == u.rx {
 		s.z, s.draining, s.lastRX = nil, true, micros()
 		if s.dtr && !s.failed {
@@ -177,12 +201,15 @@ func (m *bootManager) install() string {
 	defer v.discardUpload()
 	img := v.readImage(uploadTemp)
 	if img == nil {
+		m.attempt(m.spare(), "upload", "invalid image")
 		return "Invalid Pi Zero firmware image. Boot unchanged.\r\n"
 	}
 	id := m.spare()
 	if !v.copyKernel(id, img) {
+		m.attempt(id, "upload", "copy or verification failed")
 		return "Cannot copy or verify FAT32 kernel. Check the boot slot files. Boot unchanged.\r\n"
 	}
 	log.Info().Uint8("slot", uint8(id)).Msg("Verified FAT32 firmware copy")
-	return m.queue(id)
+	version, revision := firmwareimage.Build(img)
+	return m.queueBuild(id, "target="+historyLabel(version)+"@"+historyLabel(revision)+" ")
 }
