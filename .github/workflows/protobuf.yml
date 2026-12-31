@@ -1,0 +1,64 @@
+name: Protobuf compatibility
+
+on:
+  pull_request:
+    branches: [master]
+  merge_group:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    name: Settings schema against master
+    runs-on: ubuntu-latest
+    steps:
+      # Compare the prospective merge with the exact master commit it includes.
+      - uses: actions/checkout@v7
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          path: baseline
+          persist-credentials: false
+      - name: Install verified Buf CLI
+        run: |
+          curl -fsSL --retry 3 https://github.com/bufbuild/buf/releases/download/v1.76.0/buf-Linux-x86_64 -o "$RUNNER_TEMP/buf"
+          echo "a5207dc47826c273d84ce310b803e802c44d5de7d00e999ab3f240905696a0b8  $RUNNER_TEMP/buf" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/buf"
+      - name: Verify the compatibility check
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir old new
+          schema() {
+            printf 'syntax = "proto3"; message Settings { %s }\n' "$1"
+          }
+          expect_break() {
+            schema "$1" > new/settings.proto
+            ./buf build new
+            if ./buf breaking new --against old > result.txt 2>&1; then
+              echo "::error::Buf accepted $1"
+              exit 1
+            fi
+            cat result.txt
+            grep -qi "$2" result.txt
+          }
+          schema 'bytes pins = 1; reserved 3 to 5; reserved "old_name";' > old/settings.proto
+          schema 'bytes pins = 1; reserved 3 to 5; reserved "old_name"; bool extra = 2;' > new/settings.proto
+          ./buf breaking new --against old
+          expect_break 'bytes pins = 2; reserved 3 to 5; reserved "old_name";' pins
+          expect_break 'bytes pins = 1; reserved 3 to 5;' old_name
+          expect_break 'bytes pins = 1; reserved "old_name";' reserved
+      - name: Check stored settings for breaking changes
+        run: |
+          test -s candidate/internal/configpb/settings.proto
+          test -s baseline/internal/configpb/settings.proto
+          # Each snapshot is a separate module with the same relative filenames.
+          for snapshot in candidate baseline; do
+            printf 'version: v2\nbreaking:\n  use: [FILE]\n' > "$snapshot/internal/configpb/buf.yaml"
+          done
+          "$RUNNER_TEMP/buf" breaking candidate/internal/configpb \
+            --against baseline/internal/configpb --error-format=github-actions
