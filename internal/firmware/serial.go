@@ -19,6 +19,7 @@ type serialPort struct {
 	halted, restart, flush byte
 	failed                 bool
 	sendingReply           bool
+	resumeIN               bool
 
 	// Keep the queue head until the last byte is acknowledged. A bus reset
 	// can then restart the interrupted record without losing later events.
@@ -176,6 +177,12 @@ func (d *controller) startSerial() {
 			s.notifying, s.notify = false, s.dtr
 		case in3:
 			ctl |= 3<<22 | 2<<18 | d.bulkSize() // bulk, FIFO 3
+			if s.resumeIN {
+				// Interrupting a log is not a host endpoint reset. Keep
+				// the current USB data toggle for the ZMODEM reply.
+				ctl &^= data0
+				s.resumeIN = false
+			}
 			s.flight = 0
 		case out3:
 			s.rxSize, s.rxPos = 0, 0
@@ -274,6 +281,20 @@ func (d *controller) serviceSerial(now uint32) {
 			s.rearmOUT = false
 		}
 	}
+	// Stop even an already formatted or partially sent log on the same
+	// pass that recognizes an upload. Leave the record in the queue to
+	// restart from byte zero afterwards. Never overwrite live DMA memory.
+	quiet := s.cmd == cmdUpload || s.z != nil || s.draining
+	if quiet && !s.sendingReply && s.size != 0 {
+		s.size, s.offset = 0, 0
+		if s.flight != 0 {
+			s.flight = 0
+			s.restart |= logEP
+			s.resumeIN = true
+			d.stopSerial()
+			return
+		}
+	}
 	if s.notify && !s.notifying && blocked&notifyEP == 0 {
 		state := [10]byte{0xa1, 0x20, 0, 0, 1, 0, 2, 0, 0, 0} // SERIAL_STATE
 		if s.dtr {
@@ -286,6 +307,10 @@ func (d *controller) serviceSerial(now uint32) {
 	if !s.dtr || s.flight != 0 || blocked&logEP != 0 {
 		return
 	}
+	// Finish parsing the current OUT packet before starting more log data.
+	if !s.sendingReply && s.rxPos < s.rxSize && s.z == nil && !s.draining {
+		return
+	}
 	if s.size == 0 && s.z != nil && s.z.Reply != "" {
 		s.reply, s.z.Reply = s.z.Reply, ""
 	}
@@ -294,7 +319,7 @@ func (d *controller) serviceSerial(now uint32) {
 		s.sendingReply, s.reply = true, ""
 	}
 	if s.size == 0 {
-		if s.z != nil || s.interactive || s.cmd != 0 || d.logs == nil || d.logs.count == 0 {
+		if quiet || s.interactive || s.cmd != 0 || d.logs == nil || d.logs.count == 0 {
 			return
 		}
 		s.size = d.logs.queue[d.logs.head].encode(&s.line)

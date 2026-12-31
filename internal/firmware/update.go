@@ -1,8 +1,6 @@
 package firmware
 
 import (
-	"bytes"
-
 	"github.com/soypat/lfs"
 	"github.com/tobias-/mamebox-control/internal/firmwareimage"
 	"github.com/tobias-/mamebox-control/internal/zmodem"
@@ -129,10 +127,13 @@ func (p *panel) receiveUpload(s *serialPort, now uint32) {
 		// The sender can close its port after OO. Installation continues
 		// independently and version reports the persisted selection.
 		s.z, p.transfer = nil, nil
-		s.interactive = true
+		// ZMODEM has released the port. Logs may flow during verification
+		// and copying, but don't start a second receiver in an SD poll.
+		s.installing = true
 		s.reply = "\r\nReceived. Verifying and installing, keep power connected.\r\n"
+		log.Info().Uint32("bytes", r.Size).Msg("ZMODEM transfer complete")
 		result := m.install()
-		s.interactive = false
+		s.installing = false
 		if s.dtr && !s.failed {
 			s.reply = result
 		}
@@ -177,32 +178,9 @@ func (m *bootManager) install() string {
 		return "Invalid Pi Zero firmware image. Boot unchanged.\r\n"
 	}
 	id := m.spare()
-	var f lfs.File
-	if v.fs.OpenFile(&f, id.name(), lfs.Create|lfs.WriteOnly|lfs.Truncate) != nil {
-		return "Cannot open spare firmware slot.\r\n"
+	if !v.copyKernel(id, img) {
+		return "Cannot copy or verify FAT32 kernel. Check the boot slot files. Boot unchanged.\r\n"
 	}
-	n, err := f.Write(img)
-	ok := err == nil && n == len(img) && f.Sync() == nil
-	if f.Close() != nil || !ok || !v.matches(id.name(), img) {
-		return "Firmware copy or verification failed. Boot unchanged.\r\n"
-	}
+	log.Info().Uint8("slot", uint8(id)).Msg("Verified FAT32 firmware copy")
 	return m.queue(id)
-}
-
-// Verify every byte without a second image-sized allocation. Each SD read
-// also services the keyboard between sectors.
-func (v *volume) matches(path string, img []byte) bool {
-	var f lfs.File
-	if v.fs.OpenFile(&f, path, lfs.ReadOnly) != nil {
-		return false
-	}
-	ok := f.Size() == int64(len(img))
-	var buf [4096]byte
-	for ok && len(img) > 0 {
-		want := min(len(img), len(buf))
-		n, err := f.Read(buf[:want])
-		ok = err == nil && n == want && bytes.Equal(buf[:n], img[:want])
-		img = img[want:]
-	}
-	return f.Close() == nil && ok
 }

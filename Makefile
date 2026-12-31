@@ -13,6 +13,11 @@ build:
 	$(PI_GO) vet ./cmd/mamebox
 	$(PI_GO) build -trimpath -ldflags '-T 0x110000 -R 0x1000 -X $(FIRMWARE).buildVersion=$(VERSION) -X $(FIRMWARE).buildRevision=$(or $(REVISION),unknown)' -o build/mamebox.elf ./cmd/mamebox
 	go run ./cmd/mkimage build/mamebox.elf build/boot/kernel.img
+	for slot in a b c; do \
+		file="build/boot/kernel_$$slot.img"; \
+		truncate -s 0 "$$file" && truncate -s 16M "$$file" && \
+		printf 'KERNEL_%sIMG' "$$slot" | tr a-z A-Z | dd of="$$file" bs=512 seek=32767 conv=notrunc status=none || exit 1; \
+	done
 	cp config.txt cmdline.txt build/boot/
 	for i in 1 2; do printf MAMEBOX1 | dd bs=512 count=1 conv=sync status=none; done > build/boot/MAMEBOX.CFG
 

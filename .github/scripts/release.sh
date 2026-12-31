@@ -15,7 +15,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/dist" "$work/card"
 cp build/boot/kernel.img "$work/dist/${name}_${version}_kernel.img"
-cp build/boot/{kernel.img,config.txt,cmdline.txt,MAMEBOX.CFG} setup.html README.md "$work/card/"
+cp build/boot/{kernel.img,kernel_[abc].img,config.txt,cmdline.txt,MAMEBOX.CFG} setup.html README.md "$work/card/"
 cp "$(go env GOROOT)/LICENSE" "$work/card/LICENSE-Go.txt"
 cp "$(go list -m -f '{{.Dir}}' github.com/usbarmory/tamago)/LICENSE" "$work/card/LICENSE-TamaGo.txt"
 cp "$(go list -m -f '{{.Dir}}' github.com/soypat/lfs)/LICENSE" "$work/card/LICENSE-LittleFS.txt"
@@ -58,7 +58,8 @@ fsck.fat -n "$work/boot.fat"
 dd if="$work/boot.fat" of="$image" bs=1M seek=1 conv=notrunc status=none
 mcopy -i "$image@@1048576" ::/kernel.img "$work/readback.img"
 cmp build/boot/kernel.img "$work/readback.img"
-MAMEBOX_TEST_IMAGE="$image" go test -count=1 -run '^TestReleaseCard$' ./internal/firmware
+MAMEBOX_TEST_IMAGE="$image" MAMEBOX_TEST_KERNEL="$work/readback.img" \
+    go test -count=1 -run '^TestReleaseCard$' ./internal/firmware
 gzip -nc "$image" > "$work/dist/${name}_${version}_pizero.img.gz"
 (
     cd "$work/dist"

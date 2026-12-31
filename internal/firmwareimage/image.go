@@ -14,7 +14,7 @@ const (
 	MinSize = 0x110000 - Load + 4
 	// Handoff is zero on disk. Only the loader sets it in the RAM copy.
 	Handoff = 20
-	magic   = "MBOXPI01"
+	magic   = "MBOXPI02" // FAT32 kernel slots and MBBOOT02 boot selection
 	digest  = 24
 )
 
@@ -44,12 +44,24 @@ func checksum(img []byte, poll func()) [sha256.Size]byte {
 	return [sha256.Size]byte(h.Sum(nil))
 }
 
+// Size returns the logical kernel length from the first sector of a
+// preallocated boot file. Reject malformed headers before allocating RAM.
+func Size(header []byte) int {
+	if len(header) < digest+sha256.Size || le.Uint32(header) != 0xe51ff004 ||
+		string(header[8:16]) != magic || le.Uint32(header[Handoff:]) != 0 {
+		return 0
+	}
+	n := le.Uint32(header[16:])
+	if n < MinSize || n > MaxSize || n%4 != 0 {
+		return 0
+	}
+	return int(n)
+}
+
 // Valid rejects wrong targets, truncated files and invalid entry points.
 // An optional poll callback keeps the USB keyboard responsive while hashing.
 func Valid(img []byte, poll func()) bool {
-	if len(img) < MinSize || len(img) > MaxSize || len(img)%4 != 0 ||
-		le.Uint32(img) != 0xe51ff004 || string(img[8:16]) != magic ||
-		le.Uint32(img[16:]) != uint32(len(img)) || le.Uint32(img[Handoff:]) != 0 {
+	if len(img) == 0 || Size(img) != len(img) {
 		return false
 	}
 	entry := le.Uint32(img[4:])

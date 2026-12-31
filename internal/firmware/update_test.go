@@ -81,7 +81,6 @@ func sendFirmware(t *testing.T, p *panel, path string, prompt bool) {
 		t.Fatal(err)
 	}
 	d := serialFixture(t, speed)
-	d.logs = nil
 	p.w = testMap.wiring(0)
 	registers[levels] = header
 	d.setDTR(t, 1)
@@ -89,11 +88,25 @@ func sendFirmware(t *testing.T, p *panel, path string, prompt bool) {
 	s := &d.serial
 	var messages strings.Builder
 	var pressed, released bool
+	resumed := false
+	// Service USB while verifying the staged image, as on hardware.
+	p.boot.vol.poll = func() {
+		p.serviceIO(d, micros())
+		if s.flight > 0 {
+			if !s.sendingReply && s.z == nil && s.installing && p.boot.next == noSlot {
+				resumed = true
+			}
+			messages.Write(dmaBytes(logAddr, s.flight))
+			d.event(in3, complete)
+		}
+	}
+	defer func() { p.boot.vol.poll = nil }()
 	tick := func() {
 		clock += 5
 		registers[levels] = header
 		if p.transfer != nil && p.transfer.file != nil && !pressed {
 			registers[levels] &^= 1 << testMap[0]
+			d.logs.Info().Msg("queued during upload")
 		}
 		d.poll(p.scan(d, clock))
 		if d.busy {
@@ -107,6 +120,9 @@ func sendFirmware(t *testing.T, p *panel, path string, prompt bool) {
 			d.event(in1, complete)
 		}
 		if s.flight > 0 {
+			if s.z != nil && !s.sendingReply {
+				t.Fatal("log mixed into ZMODEM data")
+			}
 			response := dmaBytes(logAddr, s.flight)
 			if bytes.HasPrefix(response, []byte("**")) {
 				if _, err := in.Write(response); err != nil {
@@ -161,6 +177,44 @@ func sendFirmware(t *testing.T, p *panel, path string, prompt bool) {
 	if !pressed || !released {
 		t.Fatal("HID press or release missed during upload")
 	}
+	if !resumed || !strings.Contains(messages.String(), "queued during upload") {
+		t.Fatalf("logs did not resume during installation: %q", messages.String())
+	}
+}
+
+func TestUploadPreemptsLogs(t *testing.T) {
+	for _, prefix := range []string{"upload\r", "**\x18B"} {
+		for _, inFlight := range []bool{false, true} {
+			d := serialFixture(t, 0)
+			d.setDTR(t, 1)
+			d.event(in2, complete)
+			d.logs.Info().Msg(strings.Repeat("x", 140))
+			d.poll(micros()) // formatted
+			if inFlight {
+				d.poll(micros())
+				d.event(in3, complete) // second fragment in DMA
+			}
+			s := &d.serial
+			if s.size == 0 || (s.flight > 0) != inFlight {
+				t.Fatal("log fixture")
+			}
+			for _, b := range []byte(prefix[:len(prefix)-1]) {
+				s.feed(b)
+			}
+			registers[commandAddr] = uint32(prefix[len(prefix)-1])
+			registers[out3+epSize] = d.bulkSize() - 1
+			d.event(out3, complete)
+			if s.size != 0 || s.flight != 0 || read32(in3)&enable != 0 || d.logs.count != 1 {
+				t.Fatal("stale log at upload detection")
+			}
+			for range 4 {
+				d.poll(micros())
+			}
+			if s.restart != 0 || s.size != 0 || s.flight != 0 || (s.cmd != cmdUpload && s.z == nil) {
+				t.Fatal("logs resumed during handshake or endpoint stalled")
+			}
+		}
+	}
 }
 
 func TestDebounceAcrossStoragePoll(t *testing.T) {
@@ -183,7 +237,7 @@ func TestDebounceAcrossStoragePoll(t *testing.T) {
 
 func TestSerialFirmware(t *testing.T) {
 	for _, prompt := range []bool{false, true} {
-		c := newSD()
+		c := newUpdateCard()
 		p, _ := bootTest(t, c)
 		want := testImage(9)
 		path := filepath.Join(t.TempDir(), "kernel.img")
@@ -238,7 +292,7 @@ func confirmTest(t *testing.T, p *panel) {
 }
 
 func TestTrialRollback(t *testing.T) {
-	c := newSD()
+	c := newUpdateCard()
 	p, _ := bootTest(t, c)
 	a, b := testImage(1), testImage(2)
 	if msg := stage(t, &p.boot, a); p.boot.next != slotA {
@@ -282,7 +336,7 @@ func TestTrialRollback(t *testing.T) {
 	if msg := command("rollback"); p.boot.next != slotA || p.boot.restarting || p.boot.running != slotB {
 		t.Fatal(msg)
 	}
-	if msg := command("version"); !strings.Contains(msg, "running=B.img") || !strings.Contains(msg, "next=A.img") {
+	if msg := command("version"); !strings.Contains(msg, "running=kernel_b.img") || !strings.Contains(msg, "next=kernel_a.img") {
 		t.Fatal(msg)
 	}
 	command("cancel")
@@ -303,7 +357,7 @@ func TestTrialRollback(t *testing.T) {
 }
 
 func TestRollbackToFactory(t *testing.T) {
-	c := newSD()
+	c := newUpdateCard()
 	p, _ := bootTest(t, c)
 	stage(t, &p.boot, testImage(3))
 	p, _ = bootTest(t, c)
@@ -326,13 +380,13 @@ func TestRollbackToFactory(t *testing.T) {
 }
 
 func TestRejectInvalidAndInterruptedUpdate(t *testing.T) {
-	c := newSD()
+	c := newUpdateCard()
 	p, _ := bootTest(t, c)
 	bad := testImage(5)
 	bad[len(bad)-1] ^= 1
 	stage(t, &p.boot, bad)
 	var info lfs.FileInfo
-	if p.boot.vol.fs.Stat(slotA.name(), &info) == nil || p.boot.next != noSlot {
+	if c.sectors[rootSector+slotCluster-2] != nil || p.boot.vol.fs.Stat(slotA.name(), &info) == nil || p.boot.next != noSlot {
 		t.Fatal("invalid staging image reached a slot")
 	}
 	img := testImage(3)
@@ -493,19 +547,14 @@ func TestCleanOwnedTempFilesOnly(t *testing.T) {
 }
 
 func TestRecheckImageAtBoot(t *testing.T) {
-	c := newSD()
+	c := newUpdateCard()
 	p, _ := bootTest(t, c)
 	stage(t, &p.boot, testImage(1))
-	var f lfs.File
-	if err := p.boot.vol.fs.OpenFile(&f, slotA.name(), lfs.WriteOnly); err != nil {
-		t.Fatal(err)
+	sectors := p.boot.vol.kernelSectors(slotA, false)
+	if len(sectors) < 9 {
+		t.Fatal("missing FAT boot slot")
 	}
-	if _, err := f.WriteAt([]byte("bad"), 4096); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
+	c.sectors[sectors[8]][0] ^= 1
 	p, img := bootTest(t, c)
 	if img != nil || p.boot.trial || p.boot.running != factory || p.boot.next != noSlot {
 		t.Fatal("ran damaged image")

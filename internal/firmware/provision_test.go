@@ -18,6 +18,7 @@ type sparseCard struct {
 	image     []byte
 	size      uint32
 	failAfter int
+	allowBoot bool
 }
 
 func newSD() *sparseCard {
@@ -43,8 +44,8 @@ func (c *sparseCard) read(lba uint32, p *sector) bool {
 }
 
 func (c *sparseCard) write(lba uint32, p *sector) bool {
-	if lba >= c.size || lba >= endSector || (lba != 0 && lba < dataStart) {
-		panic("write outside LittleFS or MBR")
+	if lba >= c.size || lba >= endSector || (lba != 0 && lba < dataStart && (!c.allowBoot || lba <= rootSector)) {
+		panic("write outside allowed card regions")
 	}
 	if c.failAfter == len(c.writes) {
 		return false
@@ -229,5 +230,25 @@ func TestReleaseCard(t *testing.T) {
 	c.writes = nil
 	if p = bootPanel("mamebox=probe", c); p.w.pins != testMap || len(c.writes) != 0 {
 		t.Fatalf("reboot: %q, pins %v, writes %v", p.storageError, p.w.pins, c.writes)
+	}
+
+	// Exercise all three FAT reservations in the actual release layout.
+	// Only the sparse overlay changes. The packaged slots stay blank.
+	kernel, err := os.ReadFile(os.Getenv("MAMEBOX_TEST_KERNEL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.allowBoot = true
+	p, _ = bootTest(t, c)
+	for id := slotA; id <= slotC; id++ {
+		if msg := stage(t, &p.boot, kernel); p.boot.next != id {
+			t.Fatalf("install %s: %s", id.name(), msg)
+		}
+		var got []byte
+		p, got = bootTest(t, c)
+		if !bytes.Equal(kernel, got) || !p.boot.trial || p.boot.running != id || p.w.pins != testMap {
+			t.Fatalf("trial %s failed", id.name())
+		}
+		confirmTest(t, &p)
 	}
 }

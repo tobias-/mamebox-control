@@ -17,7 +17,7 @@ var (
 type slot byte
 
 // The FAT kernel always starts first and remains a recovery image. Two
-// generations live on LittleFS. A third name is scratch space so that an
+// generations live on FAT32. A third name is scratch space so that an
 // interrupted upload cannot replace either the current or previous image.
 const (
 	factory slot = iota
@@ -26,11 +26,11 @@ const (
 	slotC
 	noSlot
 	bootName  = "boot.bin"
-	bootMagic = "MBBOOT01"
+	bootMagic = "MBBOOT02"
 )
 
 func (s slot) name() string {
-	return [...]string{"factory", "A.img", "B.img", "C.img", "none"}[s]
+	return [...]string{"factory", "kernel_a.img", "kernel_b.img", "kernel_c.img", "none"}[s]
 }
 
 type selection struct {
@@ -70,11 +70,16 @@ func (v *volume) readSelection() (selection, bool) {
 	size := file.Size()
 	n, err := file.Read(b[:])
 	if file.Close() != nil || size != int64(len(b)) || n != len(b) || err != nil ||
-		string(b[:8]) != bootMagic || le.Uint32(b[12:]) != crc32.ChecksumIEEE(b[:12]) {
+		le.Uint32(b[12:]) != crc32.ChecksumIEEE(b[:12]) {
 		return selection{}, false
 	}
+	// The experimental LittleFS-only loader used different files for
+	// these slot IDs. Never apply its selection to the FAT boot volume.
+	if string(b[:8]) == "MBBOOT01" {
+		return selection{factory, noSlot, noSlot}, true
+	}
 	s := selection{slot(b[8]), slot(b[9]), slot(b[10])}
-	return s, s.valid()
+	return s, string(b[:8]) == bootMagic && s.valid()
 }
 
 // Publish a single CRC-protected record by atomic LittleFS rename. A
@@ -145,7 +150,7 @@ func (m *bootManager) choose(v *volume, handoff uint32) []byte {
 				m.trial = true
 				return nil
 			}
-			if img := v.readImage(id.name()); img != nil {
+			if img := v.readKernel(id); img != nil {
 				le.PutUint32(img[firmwareimage.Handoff:], handoffMagic|trialFlag|uint32(id))
 				return img
 			}
@@ -155,7 +160,7 @@ func (m *bootManager) choose(v *volume, handoff uint32) []byte {
 	if m.active == factory {
 		return nil
 	}
-	if img := v.readImage(m.active.name()); img != nil {
+	if img := v.readKernel(m.active); img != nil {
 		le.PutUint32(img[firmwareimage.Handoff:], handoffMagic|uint32(m.active))
 		return img
 	}

@@ -32,6 +32,7 @@ type terminal struct {
 	bad            bool
 	cmd            command
 	interactive    bool
+	installing     bool
 	reply          string
 }
 
@@ -63,7 +64,7 @@ func (t *terminal) feed(c byte) {
 	// sz usually sends "rz" followed by a ZRQINIT hex header. Detect
 	// the header even when split across USB packets or sent without rz.
 	t.prefix = t.prefix<<8 | uint32(c)
-	if t.prefix == 0x2a2a1842 && !t.interactive && t.cmd == 0 {
+	if t.prefix == 0x2a2a1842 && !t.interactive && !t.installing && t.cmd == 0 {
 		t.n, t.bad = 0, false
 		t.z = zmodem.New(firmwareimage.MaxSize, false)
 		for _, b := range []byte("**\x18B") {

@@ -26,8 +26,8 @@ Use an SD v2 or newer card with 512-byte sectors and at least 321 MiB of space. 
 
 | Partition | Sectors in the release layout | Contents |
 | --- | --- | --- |
-| 1 · FAT32 (0x0C) | 2,048–133,119 | Pi boot files, `kernel.img` and `cmdline.txt` |
-| 2 · LittleFS (0xDA) | 133,120–657,407 | Shared `MAMEBOX.CFG`, firmware images, boot selection and `/tmp` |
+| 1 · FAT32 (0x0C) | 2,048–133,119 | Pi boot files, recovery `kernel.img`, `kernel_a.img`, `kernel_b.img`, `kernel_c.img` and `cmdline.txt` |
+| 2 · LittleFS (0xDA) | 133,120–657,407 | Shared `MAMEBOX.CFG`, boot selection and `/tmp` for staging |
 
 **Keep power connected until USB comes up on first boot.** The firmware checks the FAT32 structure and reads the last sector of the proposed volume before formatting. It mounts the new filesystem, initializes the settings file, remounts it and verifies the contents before writing and checking the second MBR entry. A failed format can retry on reboot. Power loss during the MBR write itself can still damage the partition table.
 
@@ -35,7 +35,7 @@ The same process runs on a manually prepared card with exactly one 64 MiB FAT32 
 
 **Shared settings.** All image slots use one 512-byte `MAMEBOX.CFG` on LittleFS. The firmware migrates the newest valid record from an older two-record file on first use. Saving reads the current [protobuf Settings](internal/configpb/settings.proto), changes the pins and retains unknown fields. It writes, syncs, closes and checks `/tmp/settings`, then atomically renames it over `MAMEBOX.CFG`. LittleFS commits the rename synchronously. The firmware remounts the volume and reads back the result before applying the mapping. A record contains an 8-byte signature, little-endian uint64 generation and uint16 payload length, up to 490 protobuf bytes and a CRC32 over the first 508 bytes.
 
-**Upgrading an existing card.** On a card with the 64 MiB + 256 MiB layout, install an update-capable `kernel.img` from the ZIP on FAT32 once. Keep the MBR and LittleFS intact. Use [serial updates](#update-firmware-over-usb) after that. Earlier firmware that expects a two-record settings file cannot read the migrated single record.
+**Upgrading an existing card.** On an existing 64 MiB + 256 MiB card without FAT kernel slots, copy `kernel.img` and the three blank `kernel_a.img`, `kernel_b.img` and `kernel_c.img` files from the ZIP to the FAT32 root once. Keep the partition table, `cmdline.txt` and LittleFS intact. Use [serial updates](#update-firmware-over-usb) after that. **Never overwrite populated slots with blanks.** If you tested the earlier LittleFS-only updater, this installation starts from the new recovery kernel. Its boot selector ignores the old slot IDs and the receiver rejects images built for the earlier layout. Earlier firmware that expects a two-record settings file cannot read the migrated single record.
 
 Larger FAT32 boot partitions and volumes starting at sector zero still use the legacy preallocated 1,024-byte file. Serial firmware updates require LittleFS. To switch a FAT-only card to LittleFS, copy its protobuf settings to your computer, flash the new image and restore the file to FAT32 before first boot.
 
@@ -101,7 +101,7 @@ Use the release asset ending in **`_kernel.img`**, or extract `kernel.img` from 
 
 1. Open the CDC port (usually `/dev/ttyACM0`) with DTR asserted. Type `version` and press Enter to check the running build. Finish or cancel any ongoing setup.
 2. In a ZMODEM-capable terminal, choose **Send file → ZMODEM** directly. Alternatively, type `upload` and press Enter. The Pi sends [ZRINIT](https://github.com/TeraTermProject/teraterm/wiki/ZMODEM-Protocol). Terminals with ZMODEM auto-detection may open a file picker. Otherwise start the send manually. Send one binary image with its size. Ctrl+C cancels while waiting for a sender. An idle transfer times out after 60 seconds.
-3. **Keep the Pi powered after the sender finishes.** File transfer completes before the Pi verifies and copies the staged image. Wait for `Selected … for next boot` or check `version` for the new `next` slot. The running firmware stays active. A failed transfer can be retried from the beginning.
+3. **Keep the Pi powered after the sender finishes.** The log stream pauses when the Pi detects `upload` or the ZMODEM handshake. It resumes immediately after the final ZMODEM `OO`, while the Pi verifies and copies the image. Resumed logs alone do not indicate a successful installation. Wait for `Selected … for next boot` or check `version` for the new `next` slot. The running firmware stays active. A failed transfer can be retried from the beginning.
 4. Type `reboot` when convenient, or power cycle later. Reconnect and check `version`. Keep the Pi connected to a USB host while testing a new image.
 
 On Linux, close any other terminal using the port. With `lrzsz` installed, you can send directly from a shell. Leave `cat` open until the selection message appears, then press Ctrl+C.
@@ -124,7 +124,11 @@ On Linux, close any other terminal using the port. With `lrzsz` installed, you c
 
 ### Trial boot and recovery
 
-The FAT32 kernel always starts first and remains the recovery image. The receiver writes CRC-checked subpackets to `/tmp/upload.img` on LittleFS. After a successful close, it verifies the staged image's size, Pi Zero header, entry point and digest. It copies the verified bytes to a spare slot, reads back every byte, then publishes the next boot choice. Three rotating names (`A.img`, `B.img`, `C.img`) protect both the running and previous images during installation. A pending trial must be cancelled or tried before another upload. Each boot removes only the firmware's own temporary files in `/tmp`.
+The Pi always starts the recovery loader in `kernel.img` on FAT32. The receiver writes CRC-checked subpackets to `/tmp/upload.img` on LittleFS. After a successful close, it verifies the staged image's size, Pi Zero header, entry point and digest. It copies the verified bytes to a spare FAT32 file and compares every byte with the staged image before publishing the next boot choice. The staging file is removed after installation. Startup also removes the firmware's own leftover files in `/tmp`.
+
+The current, previous and pending kernels all live on the **FAT32 boot partition**. `kernel_a.img`, `kernel_b.img` and `kernel_c.img` rotate so that installing a new image preserves both retained generations. `version` shows their roles. The first update keeps the recovery kernel as the rollback choice. Cancel or try a pending trial before uploading another image.
+
+Each file reserves 16 MiB. The kernel starts at byte zero, its header records the actual length, and the final sector identifies the slot. The loader follows FAT cluster chains and verifies the kernel on each boot. Installation writes only the spare file's data sectors, leaving FAT tables, directory entries and the recovery kernel untouched. Use the standalone update file for ZMODEM. The preallocated files are for initial card installation only.
 
 Before jumping to a trial, the loader clears the one-shot request on disk and arms a 15-second BCM2835 watchdog. Confirmation requires successful settings load and three seconds of healthy USB operation following an acknowledged keyboard report. A hang, unplug or reset before confirmation leaves the last confirmed image selected. A successful trial makes the former image the new rollback choice. The same rules apply to `rollback`. Settings stay shared across switches.
 
@@ -180,11 +184,11 @@ make release
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 
-`make build` produces the linked ELF and firmware under `build/`. For `make release` on Linux, install Bash, curl, zip, unzip, gzip, sha256sum, sfdisk, dosfstools and mtools. On Debian or Ubuntu, `sudo apt install fdisk dosfstools mtools` adds the SD image tools. Packaging checks the [pinned Raspberry Pi boot files](https://github.com/raspberrypi/firmware/tree/5ae53961ff9a22870b45df22d8461469aedc939f/boot) by SHA-256, checks the FAT volume and tests the image on a simulated card through first boot, save and reboot.
+`make build` produces the linked ELF and firmware under `build/`. For `make release` on Linux, install Bash, curl, zip, unzip, gzip, sha256sum, sfdisk, dosfstools and mtools. On Debian or Ubuntu, `sudo apt install fdisk dosfstools mtools` adds the SD image tools. Packaging checks the [pinned Raspberry Pi boot files](https://github.com/raspberrypi/firmware/tree/5ae53961ff9a22870b45df22d8461469aedc939f/boot) by SHA-256, checks the FAT volume and tests the image on a simulated card through first boot, save, reboot and a trial in each FAT kernel slot.
 
 - `dist/mamebox-control_dev_kernel.img` is the standalone ZMODEM update.
 - `dist/mamebox-control_dev_pizero.img.gz` contains the flashable image for a new card.
-- `dist/mamebox-control_dev_pizero.zip` contains individual boot files, a blank legacy settings file and the offline setup page.
+- `dist/mamebox-control_dev_pizero.zip` contains individual boot files, three blank kernel slots, a blank legacy settings file and the offline setup page.
 
 ### Source layout and tests
 
