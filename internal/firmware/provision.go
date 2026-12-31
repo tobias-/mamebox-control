@@ -1,13 +1,10 @@
+//go:build !bootselector
+
 package firmware
 
 import "github.com/soypat/lfs"
 
-const (
-	partitionTable = 446
-	entrySize      = 16
-	lfsType        = 0xda // Non-FAT data, so hosts leave the volume alone.
-	settingsName   = "MAMEBOX.CFG"
-)
+const settingsName = "MAMEBOX.CFG"
 
 // prepareCard runs before USB startup. Only a sole 64 MiB FAT32 primary
 // partition can trigger provisioning. Never resize a boot filesystem.
@@ -69,6 +66,9 @@ func prepareCard(card blockDevice) (mapStore, string) {
 	} else if v.fs.Mount(v, pageBytes, eraseSize, lfs.ModeRW) != nil {
 		return nil, "LittleFS mount failed. Check the SD card."
 	}
+	if !fresh && !v.prepareTemp() {
+		return nil, "Cannot prepare LittleFS temporary files."
+	}
 	log.Debug().Msg("Mounted LittleFS settings partition")
 	return v, ""
 }
@@ -88,29 +88,18 @@ func (v *volume) provision() string {
 	if !ok {
 		return "Cannot verify the FAT32 boot volume."
 	}
-	var seed [2 * pageBytes]byte
-	if slots == [2]uint32{} {
-		copy(seed[:], mapMagic)
-		copy(seed[pageBytes:], mapMagic)
-	} else {
-		// Copy good generations byte-for-byte. A damaged slot can be
-		// replaced in the new file without changing the original.
-		valid := false
-		for i, lba := range slots {
-			slot := (*sector)(seed[i*pageBytes:])
-			if !v.card.read(lba, slot) {
-				return "Cannot read the FAT32 settings file."
-			}
-			if _, ok := decodeSlot(slot); ok {
-				valid = true
-			} else {
-				*slot = sector{}
-				copy(slot[:], mapMagic)
-			}
+	var seed sector
+	copy(seed[:], mapMagic)
+	if slots != [2]uint32{} {
+		var records [2]sector
+		if _, ok := (fatMap{v.card, slots}).readSettings(&records); !ok {
+			return "Cannot read the FAT32 settings file."
 		}
-		if !valid {
+		i := newest(records[:]).current
+		if i < 0 {
 			return "Invalid FAT32 MAMEBOX.CFG. Repair the file before provisioning."
 		}
+		seed = records[i]
 	}
 	var formatter lfs.Formatter
 	if formatter.Format(v, pageBytes, eraseSize, dataCount*pageBytes/eraseSize, lfs.FormatParams{}) != nil {
@@ -119,23 +108,8 @@ func (v *volume) provision() string {
 	if v.fs.Mount(v, pageBytes, eraseSize, lfs.ModeRW) != nil {
 		return "Cannot mount new LittleFS partition."
 	}
-	var file lfs.File
-	if v.fs.OpenFile(&file, settingsName, lfs.Create|lfs.Excl|lfs.WriteOnly) != nil {
-		return "Cannot create LittleFS settings file."
+	if !v.prepareTemp() {
+		return "Cannot create LittleFS temporary directory."
 	}
-	n, err := file.Write(seed[:])
-	if file.Close() != nil || err != nil || n != len(seed) {
-		return "Cannot initialize LittleFS settings."
-	}
-	// Reopen through a fresh mount before publishing the new partition.
-	if v.fs.Unmount() != nil || v.fs.Mount(v, pageBytes, eraseSize, lfs.ModeRW) != nil {
-		return "Cannot remount new LittleFS partition."
-	}
-	for i := range 2 {
-		var got sector
-		if !v.readSlot(i, &got) || got != sector(seed[i*pageBytes:]) {
-			return "LittleFS settings verification failed."
-		}
-	}
-	return ""
+	return v.replaceSettings(0, &seed)
 }

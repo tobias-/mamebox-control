@@ -3,7 +3,7 @@
 package firmware
 
 // BCM2835 EMMC (SDHCI), 32-bit register accesses and one-bit, single-block
-// PIO. Only used at boot and during an explicit setup save.
+// PIO. Service USB during setup saves and firmware updates.
 const (
 	sd       = 0x20300000
 	sdBlock  = sd + 4
@@ -21,7 +21,7 @@ const (
 )
 
 type sdCard struct {
-	usb          *controller
+	service      func(uint32)
 	highCapacity bool
 }
 
@@ -39,8 +39,8 @@ func (c *sdCard) wait(reg, mask, want uint32) bool {
 		if now-start > 500000 {
 			return false
 		}
-		if c.usb != nil {
-			c.usb.poll(now)
+		if c.service != nil {
+			c.service(now)
 		}
 	}
 }
@@ -153,6 +153,9 @@ func (c *sdCard) read(lba uint32, data *sector) bool  { return c.transfer(lba, d
 func (c *sdCard) write(lba uint32, data *sector) bool { return c.transfer(lba, data, true) }
 
 func (c *sdCard) transfer(lba uint32, data *sector, write bool) bool {
+	if c.service != nil {
+		c.service(micros())
+	}
 	if !c.highCapacity {
 		if lba > ^uint32(0)/512 {
 			return false

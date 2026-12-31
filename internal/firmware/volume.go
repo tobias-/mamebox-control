@@ -1,7 +1,10 @@
 package firmware
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
+	"io/fs"
 
 	"github.com/soypat/lfs"
 )
@@ -13,9 +16,25 @@ const (
 	eraseSize = 4096
 )
 
+const (
+	partitionTable = 446
+	entrySize      = 16
+	lfsType        = 0xda // Non-FAT data, so hosts leave the volume alone.
+)
+
+var le = binary.LittleEndian
+
+type sector [512]byte
+
+type blockDevice interface {
+	read(lba uint32, data *sector) bool
+	write(lba uint32, data *sector) bool
+}
+
 var errSD = errors.New("SD transfer failed or outside settings partition")
 
 type volume struct {
+	poll  func()
 	card  blockDevice
 	start uint32
 	fs    lfs.FS
@@ -65,27 +84,63 @@ func (v *volume) EraseBlocks(start, count int64) error {
 	return nil
 }
 
-func (v *volume) readSlot(i int, data *sector) bool {
-	return v.accessSlot(i, data, lfs.ReadOnly)
-}
+const (
+	uploadTemp = "/tmp/upload.img"
+	configTemp = "/tmp/settings"
+	bootTemp   = "/tmp/boot"
+)
 
-func (v *volume) writeSlot(i int, data *sector) bool {
-	return v.accessSlot(i, data, lfs.ReadWrite)
-}
-
-func (v *volume) accessSlot(i int, data *sector, mode lfs.OpenFlags) bool {
-	var file lfs.File
-	if i < 0 || i > 1 || v.fs.OpenFile(&file, settingsName, mode) != nil {
+func (v *volume) prepareTemp() bool {
+	var info lfs.FileInfo
+	if err := v.fs.Stat("/tmp", &info); errors.Is(err, fs.ErrNotExist) {
+		return v.fs.Mkdir("/tmp") == nil
+	} else if err != nil || !info.IsDir() {
 		return false
 	}
-	var n int
-	var err error
-	if file.Size() == 2*pageBytes {
-		if mode == lfs.ReadOnly {
-			n, err = file.ReadAt(data[:], int64(i)*pageBytes)
-		} else {
-			n, err = file.WriteAt(data[:], int64(i)*pageBytes)
+	for _, path := range []string{uploadTemp, configTemp, bootTemp} {
+		if err := v.fs.Stat(path, &info); !errors.Is(err, fs.ErrNotExist) &&
+			(err != nil || info.IsDir() || v.fs.Remove(path) != nil) {
+			return false
 		}
 	}
-	return file.Close() == nil && err == nil && n == pageBytes
+	return true
+}
+
+func (v *volume) readSmall(path string, buf []byte) (int, bool) {
+	var f lfs.File
+	if v.fs.OpenFile(&f, path, lfs.ReadOnly) != nil {
+		return 0, false
+	}
+	size := f.Size()
+	var n int
+	var err error
+	if size > 0 && size <= int64(len(buf)) {
+		n, err = f.Read(buf[:size])
+	}
+	return n, f.Close() == nil && err == nil && n > 0 && int64(n) == size
+}
+
+// No other file may be open during this transaction. SD writes wait for
+// transfer completion and DAT0 ready. LittleFS commits directory changes
+// in Rename, without a separate FS.Sync. Remount to bypass its caches.
+func (v *volume) atomicWrite(tmp, path string, data []byte) bool {
+	var f lfs.File
+	if v.fs.OpenFile(&f, tmp, lfs.Create|lfs.WriteOnly|lfs.Truncate) != nil {
+		return false
+	}
+	n, err := f.Write(data)
+	synced := err == nil && n == len(data) && f.Sync() == nil
+	if f.Close() != nil || !synced {
+		return false
+	}
+	var check sector
+	if n, ok := v.readSmall(tmp, check[:len(data)]); !ok || n != len(data) || !bytes.Equal(check[:len(data)], data) {
+		return false
+	}
+	if v.fs.Rename(tmp, path) != nil || v.fs.Unmount() != nil ||
+		v.fs.Mount(v, pageBytes, eraseSize, lfs.ModeRW) != nil {
+		return false
+	}
+	n, ok := v.readSmall(path, check[:])
+	return ok && bytes.Equal(check[:n], data)
 }

@@ -1,3 +1,5 @@
+//go:build !bootselector
+
 package firmware
 
 import (
@@ -9,11 +11,14 @@ import (
 // A setup session owns the switches until save, cancel or disconnect.
 // The live mapping stays intact while the candidate is being built.
 type panel struct {
+	transfer     *upload
+	boot         bootManager
 	w            wiring
 	play         scanner
 	probe        probe
 	setup        wizard
 	waitRelease  bool
+	servicedIO   bool
 	storageError string
 	settings     mapStore
 }
@@ -143,7 +148,7 @@ func (z *wizard) sample(raw, now uint32) string {
 	return ""
 }
 
-const setupHelp = "Type setup for two buttons per player, or setup 3 for three. During setup use undo, cancel or save.\r\n"
+const setupHelp = "Type setup for two buttons per player, or setup 3 for three. During setup use undo, cancel or save.\r\nFirmware: version, upload, rollback, cancel, reboot.\r\n"
 
 func (p *panel) finish(s *serialPort, msg string) {
 	s.interactive = false
@@ -221,13 +226,41 @@ func (p *panel) configure(d *controller, now uint32) {
 	s.reply = z.sample(raw, now)
 }
 
-func (p *panel) scan(d *controller, now uint32) {
-	if p.setup.mask != 0 || d.serial.cmd != 0 {
-		p.configure(d, now)
-		if p.setup.mask != 0 {
-			return
-		}
+// Poll while the SD driver or image verifier is busy without reentering
+// setup or filesystem code.
+func (p *panel) serviceIO(d *controller, now uint32) {
+	p.servicedIO = true
+	if p.setup.mask == 0 {
+		p.gameplay(d, now)
 	}
+	d.poll(now)
+}
+
+func (p *panel) scan(d *controller, now uint32) uint32 {
+	if p.boot.confirming() && p.boot.vol != nil {
+		p.boot.confirm(now, d.hidOK && d.configuration == 1 && !d.halted && !d.serial.failed && p.storageError == "")
+	}
+	if p.setup.mask == 0 && (d.serial.z != nil || p.transfer != nil || d.serial.cmd != 0 || p.boot.restarting || d.serial.draining) {
+		p.updates(&d.serial, now)
+	}
+	// USB can receive a new command while updates is writing to the SD
+	// card. Leave firmware commands for the next scan.
+	if p.setup.mask != 0 || (d.serial.cmd != 0 && d.serial.cmd <= cmdHelp) {
+		p.configure(d, now)
+	}
+	// A nested poll may have recorded a newer switch edge or HID
+	// submission. Reusing the old time would look like a timer wrap.
+	if p.servicedIO {
+		now = micros()
+		p.servicedIO = false
+	}
+	if p.setup.mask == 0 {
+		p.gameplay(d, now)
+	}
+	return now
+}
+
+func (p *panel) gameplay(d *controller, now uint32) {
 	w := &p.w
 	if w.mask == 0 {
 		// Two flashes while the console stays available to repair a map.

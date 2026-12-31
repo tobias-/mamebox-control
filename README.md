@@ -26,20 +26,22 @@ Use an SD v2 or newer card with 512-byte sectors and at least 321 MiB of space. 
 
 | Partition | Sectors in the release layout | Contents |
 | --- | --- | --- |
-| 1 · FAT32 (0x0C) | 2,048–133,119 | Pi boot files, `kernel.img` and `cmdline.txt` |
-| 2 · LittleFS (0xDA) | 133,120–657,407 | `MAMEBOX.CFG` with two generations of control mappings |
+| 1 · FAT32 (0x0C) | 2,048–133,119 | Pi boot files, boot selector `loader.bin`, `kernel_a.img`, `kernel_b.img`, `kernel_c.img` and `cmdline.txt` |
+| 2 · LittleFS (0xDA) | 133,120–657,407 | Shared `MAMEBOX.CFG`, boot selection and `/tmp` for staging |
 
 **Keep power connected until USB comes up on first boot.** The firmware checks the FAT32 structure and reads the last sector of the proposed volume before formatting. It mounts the new filesystem, initializes the settings file, remounts it and verifies the contents before writing and checking the second MBR entry. A failed format can retry on reboot. Power loss during the MBR write itself can still damage the partition table.
 
 The same process runs on a manually prepared card with exactly one 64 MiB FAT32 partition in the first MBR slot (type 0x0B or 0x0C). Leave at least 256 MiB of free space **outside** that partition. The firmware will format that region even if it still contains old data. You can copy the ZIP contents to FAT32 and include your existing protobuf `MAMEBOX.CFG` in the root directory before first boot to import a saved mapping. Subsequent saves go to LittleFS. If your computer offers to format the second partition, decline.
 
-**Settings format.** FAT32 and LittleFS share the same 1,024-byte `MAMEBOX.CFG` file format. Each 512-byte slot holds one generation with an 8-byte signature, a little-endian uint64 generation, a little-endian uint16 payload length, up to 490 bytes of binary [Settings](internal/configpb/settings.proto) and a trailing CRC32 over the first 508 bytes. A blank slot contains only the signature and zero padding. Saving updates the pins on the decoded message so unknown fields survive a downgrade. Keep field numbers and meanings stable.
+**Shared settings.** All image slots use one 512-byte `MAMEBOX.CFG` on LittleFS. The firmware migrates the newest valid record from an older two-record file on first use. Saving reads the current [protobuf Settings](internal/configpb/settings.proto), changes the pins and retains unknown fields. It writes, syncs, closes and checks `/tmp/settings`, then atomically renames it over `MAMEBOX.CFG`. LittleFS commits the rename synchronously. The firmware remounts the volume and reads back the result before applying the mapping. A record contains an 8-byte signature, little-endian uint64 generation and uint16 payload length, up to 490 protobuf bytes and a CRC32 over the first 508 bytes.
 
-**Updating an existing card.** Replace only `kernel.img` from the ZIP. Keep both partitions intact. On a card with a larger FAT32 boot partition, including one that fills the card, the firmware continues using the preallocated 1,024-byte `MAMEBOX.CFG` on FAT32. FAT32 volumes starting at sector zero also use that file. Keep an existing protobuf file when updating. To switch a FAT-only card to LittleFS, copy its settings to your computer, flash the new image and restore the file to FAT32 before first boot.
+**Upgrading an existing card.** On a 64 MiB + 256 MiB card without this selector, install `loader.bin`, `kernel_a.img`, `kernel_b.img`, `kernel_c.img` and `config.txt` from the ZIP on FAT32 once. Copy `config.txt` last so the Pi only starts the selector once its files are present. Keep the partition table, `cmdline.txt` and LittleFS intact. The old `kernel.img` is no longer used. Use [serial updates](#update-firmware-over-usb) after that. **Do not copy the initial slot files over an existing installation of this selector.** If you tested a pre-selector build of the updater, its boot choices and firmware images are incompatible. This installation starts from A and keeps the existing mapping. Older firmware that requires two settings records cannot read migrated single-record settings.
+
+The selector requires the 64 MiB FAT32 layout. To switch a FAT-only card to LittleFS, copy its protobuf settings to your computer, flash the new image and restore the file to FAT32 before first boot. For a legacy installation without serial updates, the standalone kernel still supports the preallocated 1,024-byte settings file when started directly as `kernel.img` with `kernel=kernel.img` in `config.txt`.
 
 Earlier experimental fixed-layout mappings are unsupported. If you have one, keep a copy on your computer and run `setup` again. For a fresh image, leave the old file off the boot volume. For a FAT-only installation, use the blank file from the ZIP.
 
-The firmware never shrinks FAT32 or reformats an existing partition. If LittleFS fails to mount, setup reports a storage error and the Pi uses `cmdline.txt`. A valid saved mapping overrides the pin assignments in that file. Debounce and logging options still come from it. Both layouts use the onboard [BCM2835 EMMC controller](https://datasheets.raspberrypi.com/bcm2835/bcm2835-peripherals.pdf) only at startup and when saving through the setup wizard.
+The firmware never shrinks FAT32 or reformats an existing partition. If LittleFS fails to mount, setup reports a storage error and the Pi uses `cmdline.txt`. A valid saved mapping overrides the pin assignments in that file. Debounce and logging options still come from it. The [BCM2835 EMMC controller](https://datasheets.raspberrypi.com/bcm2835/bcm2835-peripherals.pdf) stays idle during ordinary gameplay.
 
 ### Optional offline browser setup
 
@@ -93,9 +95,53 @@ Hold Player 1 up-right, Player 2 down-left, all four action buttons and both Sta
 - The [HID bitmap](https://docs.kernel.org/hid/hidintro.html) uses a modifier byte followed by 120 bits indexed by keyboard usage. No ordering, direction suppression or six-key limit is imposed. The interface requires a host that understands HID report descriptors. Boot-only BIOS and some KVM inputs may be incompatible.
 - The DWC2 controller requests [one interrupt poll per USB service interval](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/usbspec/ns-usbspec-_usb_endpoint_descriptor), 125 µs at high speed and 1 ms at full speed. That is a request to the host. Actual input latency also includes switch behavior, host scheduling and the game. The firmware leaves a packet in flight intact and sends the latest complete state as soon as the endpoint is free. Changes too short to span a host poll can merge.
 
+## Update firmware over USB
+
+Use the release asset ending in **`_kernel.img`** or a local `build/kernel.img`. The compressed SD image is for initial card installation. Only send trusted builds from an authorized computer. Anyone with write access to the serial port can install firmware. The target header and SHA-256 digest check integrity, with no signature or host authentication.
+
+1. Open the CDC port (usually `/dev/ttyACM0`) with DTR asserted. Type `version` and press Enter to check the running build. Finish or cancel any ongoing setup.
+2. In a ZMODEM-capable terminal, choose **Send file → ZMODEM** directly. Alternatively, type `upload` and press Enter. The Pi sends [ZRINIT](https://github.com/TeraTermProject/teraterm/wiki/ZMODEM-Protocol). Terminals with ZMODEM auto-detection may open a file picker. Otherwise start the send manually. Send one binary image with its size. Ctrl+C cancels while waiting for a sender. An idle transfer times out after 60 seconds.
+3. **Keep the Pi powered after the sender finishes.** The log stream pauses when the Pi detects `upload` or the ZMODEM handshake. It resumes immediately after the final ZMODEM `OO`, while the Pi verifies and copies the image. Resumed logs alone do not indicate a successful installation. Wait for `Selected … for next boot` or check `version` for the new `next` slot. The running firmware stays active. A failed transfer can be retried from the beginning.
+4. Type `reboot` when convenient, or power cycle later. Reconnect and check `version`. Keep the Pi connected to a USB host while testing a new image.
+
+On Linux, close any other terminal using the port. With `lrzsz` installed, you can send directly from a shell. Leave `cat` open until the selection message appears, then press Ctrl+C.
+
+```sh
+(
+    exec 3<>/dev/ttyACM0
+    stty raw -echo -ixon -ixoff <&3
+    sz -b build/kernel.img <&3 >&3 && cat <&3
+)
+```
+
+| Command | Effect |
+| --- | --- |
+| `version` | Show running version, Git revision, slot, trial status, confirmed image, previous image and next boot. |
+| `upload` | Request a ZMODEM send from the host. |
+| `rollback` | Schedule the previous image for one trial on the next boot. Available after the first successful update. |
+| `cancel` | Clear a pending boot choice, or cancel the current setup wizard. |
+| `reboot` | Restart the Pi explicitly. |
+
+### Trial boot and rollback
+
+The Pi starts `loader.bin` from FAT32. This selector verifies a kernel and transfers control to it. It contains no keyboard application. A new card starts with the firmware in `kernel_a.img` and the other two files empty. There is no separate recovery kernel.
+
+The current and previous kernels both live on the **FAT32 boot partition**. A third file provides space for the next update while protecting both retained images against a failed copy. All three files rotate through these roles. `version` shows which file is running, confirmed, previous and next. The first update tries B, leaving A available for rollback. A later update can reuse A. Cancel or try a pending trial before uploading another image.
+
+The receiver writes CRC-checked subpackets to `/tmp/upload.img` on LittleFS. After a successful close, it verifies the staged image's size, Pi Zero header, entry point and digest. It copies the verified bytes to the spare FAT32 file and compares every byte before publishing the next boot choice. The staging file is removed after installation. Startup removes the firmware's own leftover files in `/tmp`.
+
+Each FAT file reserves 16 MiB. The kernel starts at byte zero, its header records the actual length, and the final sector identifies the slot. The selector follows FAT cluster chains and verifies the kernel on each boot. Installation writes only the spare file's data sectors, leaving FAT tables, directory entries and the selector untouched. Use the standalone update file for ZMODEM.
+
+- **Trial boot.** The selector clears the one-shot request before starting the trial. A bad image is skipped. A hang or reset before confirmation returns to the confirmed kernel. The same rules apply to `rollback`.
+- **Later boots.** When a previous kernel exists, the selector records the startup attempt in LittleFS. A damaged current image or a reset before confirmation makes the previous kernel active. The failed slot is retired from automatic selection to avoid a reset loop.
+- **Confirmation.** Protected boots arm a 15-second BCM2835 watchdog. The application must load settings and sustain three seconds of healthy USB operation following an acknowledged keyboard report. Keep the Pi connected to a USB host. Power loss during confirmation also triggers fallback.
+- **No usable alternate.** Before the first update only A has firmware. An unreadable boot record or a failure to load either usable kernel produces six ACT flashes. Check the SD card and restore boot files from a known good package.
+
+Settings are shared across switches. The Pi keeps polling the keyboard during SD transfers and image hashing. Hardware latency during uploads still needs measurement.
+
 ## Read the USB serial log
 
-The Pi exposes a [CDC ACM serial port](https://docs.kernel.org/usb/acm.html) next to the keyboard. It uses the same USB data cable and leaves GPIO14 and GPIO15 available for switches. Outside setup the port sends one JSON event per line. Type `setup` and press Enter for interactive prompts. Prompts pause the log stream and work with `log_level=off`.
+The Pi exposes a [CDC ACM serial port](https://docs.kernel.org/usb/acm.html) next to the keyboard. It uses the same USB data cable and leaves GPIO14 and GPIO15 available for switches. Outside setup and uploads the port sends one JSON event per line. Type `setup` and press Enter for interactive prompts. Prompts pause the log stream and work with `log_level=off`.
 
 Open the port in a serial terminal that asserts DTR. The initial setting is 115200 baud, 8N1. The virtual baud rate has no effect on USB throughput. On Linux, select the new `/dev/ttyACM*` device. On macOS look for `/dev/cu.usbmodem*`, and on Windows select the new COM port. For example, with [pySerial](https://pyserial.readthedocs.io/en/latest/tools.html) installed on Linux, run
 
@@ -126,13 +172,14 @@ To test on hardware, open the port at `trace`, pause the reader, and repeat the 
 | Three flashes | VideoCore USB power request failed. Check power and the matched boot files. |
 | Four flashes | DWC2 reset, mode switch or FIFO initialization timed out. |
 | Five flashes | USB control or keyboard DMA error. Power cycle and record the host USB log. |
+| Six flashes | The selector could not start a kernel. Check the SD card, boot record and kernel files. |
 | Steady, no response | Confirm probe versus play mode. Reboot with all contacts open, then check wiring and polarity. |
 
 ## Development
 
 The layout and checks are adapted from [SourceForgery/template-golang](https://github.com/SourceForgery/template-golang/tree/d0b75d97085c49af7045779889f4f147448ea839). The bare-metal entry point replaces its OS CLI, signal handling and tracing. The module path is `github.com/tobias-/mamebox-control`.
 
-Use Go 1.27.5, Make and Git. The first build downloads and compiles the matching TamaGo toolchain. To reuse an installed TamaGo compiler, pass `TAMAGO=/path/to/tamago-go/bin/go` to Make. The Pi Zero uses GOARM=5 for [software floating point on ARMv6](https://pkg.go.dev/github.com/usbarmory/tamago/board/raspberrypi). The only project assembly is for MMIO and the ARMv6 page table format.
+Use Go 1.27.5, Make and Git. The first build downloads and compiles the matching TamaGo toolchain. To reuse an installed TamaGo compiler, pass `TAMAGO=/path/to/tamago-go/bin/go` to Make. The Pi Zero uses GOARM=5 for [software floating point on ARMv6](https://pkg.go.dev/github.com/usbarmory/tamago/board/raspberrypi). The ARM assembly covers MMIO, ARMv6 paging and the image handoff. The handoff copies a short loop to 0x4000, disables caches and the MMU, copies the checked image to 0x8000 and jumps to its entry stub.
 
 ```sh
 make build
@@ -143,15 +190,17 @@ make release
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 
-`make build` produces the linked ELF and firmware under `build/`. For `make release` on Linux, install Bash, curl, zip, unzip, gzip, sha256sum, sfdisk, dosfstools and mtools. On Debian or Ubuntu, `sudo apt install fdisk dosfstools mtools` adds the SD image tools. Packaging checks the [pinned Raspberry Pi boot files](https://github.com/raspberrypi/firmware/tree/5ae53961ff9a22870b45df22d8461469aedc939f/boot) by SHA-256, checks the FAT volume and tests the image on a simulated card through first boot, save and reboot.
+`make build` produces the linked ELF and firmware under `build/`. For `make release` on Linux, install Bash, curl, zip, unzip, gzip, sha256sum, sfdisk, dosfstools and mtools. On Debian or Ubuntu, `sudo apt install fdisk dosfstools mtools` adds the SD image tools. Packaging checks the [pinned Raspberry Pi boot files](https://github.com/raspberrypi/firmware/tree/5ae53961ff9a22870b45df22d8461469aedc939f/boot) by SHA-256, checks the FAT volume and tests the image on a simulated card through first boot, save, reboot and a trial in each FAT kernel slot.
 
+- `dist/mamebox-control_dev_kernel.img` is the standalone ZMODEM update.
 - `dist/mamebox-control_dev_pizero.img.gz` contains the flashable image for a new card.
-- `dist/mamebox-control_dev_pizero.zip` contains individual boot files, a blank legacy settings file and the offline setup page.
+- `dist/mamebox-control_dev_pizero.zip` contains individual boot files, the initial A image, blank B and C slots, a blank legacy settings file and the offline setup page.
 
 ### Source layout and tests
 
-- `cmd/mamebox` enters the firmware. `cmd/mkimage` flattens ELF load segments, clears BSS and adds a jump at 0x8000. Runtime vectors start at 0x100000 and text at 0x110000.
+- `cmd/selector` starts the selected kernel. `cmd/mamebox` enters the keyboard firmware. `cmd/mkimage` flattens ELF load segments, clears BSS and adds a jump at 0x8000. Runtime vectors start at 0x100000 and text at 0x110000.
 - `internal/firmware` contains the Go board hooks, [VideoCore mailbox](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface), GPIO and USB drivers. The ARM image polls hardware registers directly. Host tests use a register model to exercise USB control, interrupt and bulk transfers.
+- Install `lrzsz` to run the real `sz` transfer tests. CI runs both ZMODEM handshakes against simulated USB DMA.
 - `go test ./...` covers all 16,384 two-button states and 65,536 three-button states, pull-ups, bounce, timer wrap, USB enumeration, reconnect, endpoint backpressure and image layout. The simulator cannot verify the PHY or actual switch wiring. The [test USB ID 1209:0001](https://pid.codes/1209/0001/) is for personal development. Obtain an appropriate ID before distributing hardware.
 
 ### Logging

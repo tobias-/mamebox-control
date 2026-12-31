@@ -44,6 +44,10 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Install ZMODEM sender for USB interoperability tests
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends lrzsz
       - name: Run Go tests with race detection and coverage
         id: tests
         shell: bash
