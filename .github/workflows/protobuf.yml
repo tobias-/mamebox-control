@@ -31,23 +31,34 @@ jobs:
           chmod +x "$RUNNER_TEMP/buf"
       - name: Verify the compatibility check
         run: |
-          mkdir -p "$RUNNER_TEMP"/{old,new}
           cd "$RUNNER_TEMP"
-          echo 'syntax = "proto3"; message Settings { bytes pins = 1; }' > old/settings.proto
-          echo 'syntax = "proto3"; message Settings { bytes pins = 1; bool extra = 2; }' > new/settings.proto
+          mkdir old new
+          schema() {
+            printf 'syntax = "proto3"; message Settings { %s }\n' "$1"
+          }
+          expect_break() {
+            schema "$1" > new/settings.proto
+            ./buf build new
+            if ./buf breaking new --against old > result.txt 2>&1; then
+              echo "::error::Buf accepted $1"
+              exit 1
+            fi
+            cat result.txt
+            grep -qi "$2" result.txt
+          }
+          schema 'bytes pins = 1; reserved 3 to 5; reserved "old_name";' > old/settings.proto
+          schema 'bytes pins = 1; reserved 3 to 5; reserved "old_name"; bool extra = 2;' > new/settings.proto
           ./buf breaking new --against old
-          echo 'syntax = "proto3"; message Settings { bytes pins = 2; }' > new/settings.proto
-          ./buf build new
-          if ./buf breaking new --against old > result.txt 2>&1; then
-            echo "::error::Renumbering a persisted field should have failed"
-            exit 1
-          fi
-          grep -q 'pins' result.txt
+          expect_break 'bytes pins = 2; reserved 3 to 5; reserved "old_name";' pins
+          expect_break 'bytes pins = 1; reserved 3 to 5;' old_name
+          expect_break 'bytes pins = 1; reserved "old_name";' reserved
       - name: Check stored settings for breaking changes
         run: |
           test -s candidate/internal/configpb/settings.proto
           test -s baseline/internal/configpb/settings.proto
+          # Each snapshot is a separate module with the same relative filenames.
+          for snapshot in candidate baseline; do
+            printf 'version: v2\nbreaking:\n  use: [FILE]\n' > "$snapshot/internal/configpb/buf.yaml"
+          done
           "$RUNNER_TEMP/buf" breaking candidate/internal/configpb \
-            --against baseline/internal/configpb \
-            --config '{"version":"v2","breaking":{"use":["FILE"]}}' \
-            --against-config '{"version":"v2"}' --error-format=github-actions
+            --against baseline/internal/configpb --error-format=github-actions
