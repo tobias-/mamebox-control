@@ -109,18 +109,6 @@ func controlFields(p *configpb.PlayerControls) [8]*uint32 {
 
 func (f *mapFile) readPins() bool {
 	c := f.config
-	if c.ControlsGeneration > f.version {
-		return false
-	}
-	// A rollback can change the legacy field while retaining stale named fields.
-	legacy := c.Player_1 == nil && c.Player_2 == nil && c.ControlsGeneration == 0
-	if legacy || (c.ControlsGeneration != 0 && c.ControlsGeneration < f.version) {
-		if len(c.Pins) != len(f.pins) {
-			return false
-		}
-		f.pins = pinMap(c.Pins)
-		return true
-	}
 	for player, p := range [...]*configpb.PlayerControls{c.Player_1, c.Player_2} {
 		if p == nil {
 			return false
@@ -149,8 +137,6 @@ func (f *mapFile) setPins(pins pinMap) {
 			*pin = uint32(pins[player*8+i])
 		}
 	}
-	c.ControlsGeneration = f.version + 1
-	c.Pins = pins[:]
 }
 
 func saveMap(file mapStore, pins pinMap) string {

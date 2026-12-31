@@ -108,8 +108,6 @@ func TestNamedControls(t *testing.T) {
 		if reason := saveMap(file, want); reason != "" {
 			t.Fatal(reason)
 		}
-		c.Pins = want[:]
-		c.ControlsGeneration = 1
 		f, ok := decodeSlot(card.sectors[nextSlot])
 		if !ok || !proto.Equal(f.config, c) {
 			t.Fatalf("saved %v, want %v", f.config, c)
@@ -119,16 +117,14 @@ func TestNamedControls(t *testing.T) {
 
 func TestInvalidNamedControls(t *testing.T) {
 	for name, edit := range map[string]func(*configpb.Settings){
-		"missing player":    func(c *configpb.Settings) { c.Player_2 = nil },
-		"missing start":     func(c *configpb.Settings) { c.Player_1.Start = 0 },
-		"duplicate":         func(c *configpb.Settings) { c.Player_1.Up = c.Player_2.Up },
-		"overflow":          func(c *configpb.Settings) { c.Player_1.Up += 256 },
-		"one third button":  func(c *configpb.Settings) { c.Player_2.Button_3 = 2 },
-		"future generation": func(c *configpb.Settings) { c.ControlsGeneration = 2 },
+		"missing player":   func(c *configpb.Settings) { c.Player_2 = nil },
+		"missing start":    func(c *configpb.Settings) { c.Player_1.Start = 0 },
+		"duplicate":        func(c *configpb.Settings) { c.Player_1.Up = c.Player_2.Up },
+		"overflow":         func(c *configpb.Settings) { c.Player_1.Up += 256 },
+		"one third button": func(c *configpb.Settings) { c.Player_2.Button_3 = 2 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := namedSettings()
-			c.Pins = testMap[:]
 			edit(c)
 			s := settingsRecord(t, c, 1)
 			if _, ok := decodeSlot(&s); ok {
@@ -138,38 +134,31 @@ func TestInvalidNamedControls(t *testing.T) {
 	}
 }
 
-func TestControlMigrationAndRollback(t *testing.T) {
+func TestRetiredPinsAreNotAMapping(t *testing.T) {
+	var s sector
+	copy(s[:], mapMagic)
+	le.PutUint64(s[8:], 1)
+	putSettings(&s, protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), testMap[:]))
+	if _, ok := decodeSlot(&s); ok {
+		t.Fatal("accepted retired positional pins")
+	}
+}
+
+func TestSavePreservesUnknownPlayerFields(t *testing.T) {
 	card := newCard()
 	file, reason := prepareCard(card)
 	if reason != "" {
 		t.Fatal(reason)
 	}
-	*card.sectors[firstSlot] = settingsRecord(t, &configpb.Settings{Pins: testMap[:]}, 1)
-	var f mapFile
-	if f.load(file) != "" || f.pins != testMap || len(card.writes) != 0 {
-		t.Fatal("legacy load")
-	}
+	c := namedSettings()
+	future := protowire.AppendVarint(protowire.AppendTag(nil, 42, protowire.VarintType), 123)
+	c.Player_2.ProtoReflect().SetUnknown(future)
+	*card.sectors[firstSlot] = settingsRecord(t, c, 1)
 	if reason := saveMap(file, testMap); reason != "" {
 		t.Fatal(reason)
 	}
-	if f.load(file) != "" || f.config.ControlsGeneration != 2 || f.config.Player_1.Up != 14 {
-		t.Fatal("migration")
-	}
-	// Old code edits only field 1, carrying the named fields forward unchanged.
-	changed := testMap
-	changed[0], changed[1] = changed[1], changed[0]
-	f.config.Pins = changed[:]
-	future := protowire.AppendVarint(protowire.AppendTag(nil, 42, protowire.VarintType), 123)
-	f.config.Player_2.ProtoReflect().SetUnknown(future)
-	*card.sectors[firstSlot] = settingsRecord(t, f.config, 3)
-	if f.load(file) != "" || f.pins != changed {
-		t.Fatal("lost rollback edit")
-	}
-	if reason := saveMap(file, changed); reason != "" {
-		t.Fatal(reason)
-	}
-	if f.load(file) != "" || f.config.ControlsGeneration != 4 || f.config.Player_1.Up != 4 ||
-		!bytes.Equal(f.config.Player_2.ProtoReflect().GetUnknown(), future) {
-		t.Fatal("failed to refresh controls or preserve nested fields")
+	var f mapFile
+	if f.load(file) != "" || !bytes.Equal(f.config.Player_2.ProtoReflect().GetUnknown(), future) {
+		t.Fatal("lost unknown player field")
 	}
 }

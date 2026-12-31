@@ -5,15 +5,11 @@ option go_package = "github.com/tobias-/mamebox-control/internal/configpb";
 
 // Shared across firmware slots. Never reuse retired field numbers.
 message Settings {
-  // Compatibility copy for older slots. New code uses the named controls.
-  bytes pins = 1;
+  reserved 1;
+  reserved "pins";
 
   PlayerControls player_1 = 2;
   PlayerControls player_2 = 3;
-
-  // Older firmware updates only pins and preserves unknown fields. If this
-  // generation predates the enclosing record, pins contains the newer edit.
-  uint64 controls_generation = 4;
 }
 
 // Values are BCM GPIO numbers (2..27), not physical header positions.

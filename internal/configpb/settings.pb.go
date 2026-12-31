@@ -23,16 +23,11 @@ const (
 
 // Shared across firmware slots. Never reuse retired field numbers.
 type Settings struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Compatibility copy for older slots. New code uses the named controls.
-	Pins     []byte          `protobuf:"bytes,1,opt,name=pins,proto3" json:"pins,omitempty"`
-	Player_1 *PlayerControls `protobuf:"bytes,2,opt,name=player_1,json=player1,proto3" json:"player_1,omitempty"`
-	Player_2 *PlayerControls `protobuf:"bytes,3,opt,name=player_2,json=player2,proto3" json:"player_2,omitempty"`
-	// Older firmware updates only pins and preserves unknown fields. If this
-	// generation predates the enclosing record, pins contains the newer edit.
-	ControlsGeneration uint64 `protobuf:"varint,4,opt,name=controls_generation,json=controlsGeneration,proto3" json:"controls_generation,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Player_1      *PlayerControls        `protobuf:"bytes,2,opt,name=player_1,json=player1,proto3" json:"player_1,omitempty"`
+	Player_2      *PlayerControls        `protobuf:"bytes,3,opt,name=player_2,json=player2,proto3" json:"player_2,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Settings) Reset() {
@@ -65,13 +60,6 @@ func (*Settings) Descriptor() ([]byte, []int) {
 	return file_internal_configpb_settings_proto_rawDescGZIP(), []int{0}
 }
 
-func (x *Settings) GetPins() []byte {
-	if x != nil {
-		return x.Pins
-	}
-	return nil
-}
-
 func (x *Settings) GetPlayer_1() *PlayerControls {
 	if x != nil {
 		return x.Player_1
@@ -84,13 +72,6 @@ func (x *Settings) GetPlayer_2() *PlayerControls {
 		return x.Player_2
 	}
 	return nil
-}
-
-func (x *Settings) GetControlsGeneration() uint64 {
-	if x != nil {
-		return x.ControlsGeneration
-	}
-	return 0
 }
 
 // Values are BCM GPIO numbers (2..27), not physical header positions.
@@ -199,12 +180,10 @@ var File_internal_configpb_settings_proto protoreflect.FileDescriptor
 
 const file_internal_configpb_settings_proto_rawDesc = "" +
 	"\n" +
-	" internal/configpb/settings.proto\x12\amamebox\"\xb7\x01\n" +
-	"\bSettings\x12\x12\n" +
-	"\x04pins\x18\x01 \x01(\fR\x04pins\x122\n" +
+	" internal/configpb/settings.proto\x12\amamebox\"~\n" +
+	"\bSettings\x122\n" +
 	"\bplayer_1\x18\x02 \x01(\v2\x17.mamebox.PlayerControlsR\aplayer1\x122\n" +
-	"\bplayer_2\x18\x03 \x01(\v2\x17.mamebox.PlayerControlsR\aplayer2\x12/\n" +
-	"\x13controls_generation\x18\x04 \x01(\x04R\x12controlsGeneration\"\xc5\x01\n" +
+	"\bplayer_2\x18\x03 \x01(\v2\x17.mamebox.PlayerControlsR\aplayer2J\x04\b\x01\x10\x02R\x04pins\"\xc5\x01\n" +
 	"\x0ePlayerControls\x12\x0e\n" +
 	"\x02up\x18\x01 \x01(\rR\x02up\x12\x12\n" +
 	"\x04down\x18\x02 \x01(\rR\x04down\x12\x12\n" +
