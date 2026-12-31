@@ -17,6 +17,7 @@ type panel struct {
 	play         scanner
 	probe        probe
 	setup        wizard
+	warning      faultSignal
 	waitRelease  bool
 	servicedIO   bool
 	storageError string
@@ -179,6 +180,10 @@ func (p *panel) configure(d *controller, now uint32) {
 			return
 		}
 		d.update(report{}) // release any held keys before taking over inputs
+		if p.w.mask == 0 {
+			p.warning = faultSignal{}
+			led(d.configuration != 0)
+		}
 		s.interactive = true
 		z.mask = daughterboard
 		if cmd == cmdSetup3 {
@@ -263,9 +268,8 @@ func (p *panel) scan(d *controller, now uint32) uint32 {
 func (p *panel) gameplay(d *controller, now uint32) {
 	w := &p.w
 	if w.mask == 0 {
-		// Two flashes while the console stays available to repair a map.
-		elapsed := now % 1800000
-		led(elapsed < 120000 || elapsed >= 300000 && elapsed < 420000)
+		// Keep polling USB while the console is available to repair the map.
+		led(p.warning.light(2, now))
 		return
 	}
 	pins := read32(levels)

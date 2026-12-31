@@ -135,7 +135,7 @@ Each FAT file reserves 16 MiB. The kernel starts at byte zero, its header record
 - **Trial boot.** The selector clears the one-shot request before starting the trial. A bad image is skipped. A hang or reset before confirmation returns to the confirmed kernel. The same rules apply to `rollback`.
 - **Later boots.** When a previous kernel exists, the selector records the startup attempt in LittleFS. A damaged current image or a reset before confirmation makes the previous kernel active. The failed slot is retired from automatic selection to avoid a reset loop.
 - **Confirmation.** Protected boots arm a 15-second BCM2835 watchdog. The application must load settings and sustain three seconds of healthy USB operation following an acknowledged keyboard report. Keep the Pi connected to a USB host. Power loss during confirmation also triggers fallback.
-- **No usable alternate.** Before the first update only A has firmware. An unreadable boot record or a failure to load either usable kernel produces six ACT flashes. Check the SD card and restore boot files from a known good package.
+- **No usable alternate.** Before the first update only A has firmware. An unreadable boot record or a failure to load either usable kernel produces one long green ACT flash followed by six short flashes. Check the SD card and restore boot files from a known good package.
 
 Settings are shared across switches. The Pi keeps polling the keyboard during SD transfers and image hashing. Hardware latency during uploads still needs measurement.
 
@@ -165,14 +165,16 @@ To test on hardware, open the port at `trace`, pause the reader, and repeat the 
 
 ### Troubleshooting
 
+Each MAMEbox fault code starts with **one second of steady green**, then half a second of darkness. **Count only the short flashes** that follow. After a longer dark pause, the whole sequence repeats. For example, one long light followed by three short flashes means the USB power request failed. The Pi's own boot firmware can flash the LED before MAMEbox starts.
+
 | ACT light after boot | Check |
 | --- | --- |
 | Off | Check boot files, cable, port and host enumeration. |
-| Two flashes repeating | Missing or invalid mapping. Run `setup` on the serial port, or restore `mamebox=probe` in cmdline.txt. |
-| Three flashes | VideoCore USB power request failed. Check power and the matched boot files. |
-| Four flashes | DWC2 reset, mode switch or FIFO initialization timed out. |
-| Five flashes | USB control or keyboard DMA error. Power cycle and record the host USB log. |
-| Six flashes | The selector could not start a kernel. Check the SD card, boot record and kernel files. |
+| Long + 2 short | Missing or invalid mapping. Run `setup` on the serial port, or restore `mamebox=probe` in cmdline.txt. |
+| Long + 3 short | VideoCore USB power request failed. Check power and the matched boot files. |
+| Long + 4 short | DWC2 reset, mode switch or FIFO initialization timed out. |
+| Long + 5 short | USB control or keyboard DMA error. Power cycle and record the host USB log. |
+| Long + 6 short | The selector could not start a kernel. Check the SD card, boot record and kernel files. |
 | Steady, no response | Confirm probe versus play mode. Reboot with all contacts open, then check wiring and polarity. |
 
 ## Development
