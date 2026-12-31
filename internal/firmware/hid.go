@@ -10,25 +10,38 @@ var hidReport = [...]byte{
 	0xc0,
 }
 
+// Composite device with an interface association for the two CDC interfaces.
 // Private testing only, pid.codes test VID/PID 1209:0001.
 var deviceDesc = []byte{
-	18, 1, 0, 2, 0, 0, 0, 64, 0x09, 0x12, 0x01, 0, 0, 1, 0, 1, 0, 1,
+	18, 1, 0, 2, 0xef, 2, 1, 64, 0x09, 0x12, 0x01, 0, 1, 1, 0, 1, 0, 1,
 }
-var qualifier = []byte{10, 6, 0, 2, 0, 0, 0, 64, 1, 0}
+var qualifier = []byte{10, 6, 0, 2, 0xef, 2, 1, 64, 1, 0}
 var languages = []byte{4, 3, 9, 4}
 var product = []byte{16, 3, 'M', 0, 'A', 0, 'M', 0, 'E', 0, 'b', 0, 'o', 0, 'x', 0}
 
-func configDesc(kind byte) []byte {
+func configDesc(kind byte, packet uint16) []byte {
 	return []byte{
-		9, kind, 34, 0, 1, 1, 0, 0x80, 250, // bus powered, up to 500 mA
+		9, kind, 100, 0, 3, 1, 0, 0x80, 250, // bus powered, up to 500 mA
 		9, 4, 0, 0, 1, 3, 0, 0, 0, // report-only HID, no boot protocol
 		9, 0x21, 0x11, 0x01, 0, 1, 0x22, byte(len(hidReport)), 0,
 		7, 5, 0x81, 3, byte(len(report{})), 0, 1, // interrupt IN every (micro)frame
+
+		8, 11, 1, 2, 2, 2, 0, 0, // IAD groups interfaces 1 and 2
+		9, 4, 1, 0, 1, 2, 2, 0, 0, // CDC ACM control
+		5, 0x24, 0, 0x20, 1, // CDC 1.20 header
+		5, 0x24, 1, 0, 2, // call management
+		4, 0x24, 2, 6, // line coding, serial state, break
+		5, 0x24, 6, 1, 2, // union
+		7, 5, 0x82, 3, 16, 0, 8, // interrupt IN notifications
+		9, 4, 2, 0, 2, 0x0a, 0, 0, 0, // CDC data
+		7, 5, 0x03, 2, byte(packet), byte(packet >> 8), 0,
+		7, 5, 0x83, 2, byte(packet), byte(packet >> 8), 0,
 	}
 }
 
-var config = configDesc(2)
-var otherSpeed = configDesc(7)
+// Construct descriptors once, outside the poll loop. Index by negotiated speed.
+var config = [2][]byte{configDesc(2, 512), configDesc(2, 64)}
+var otherSpeed = [2][]byte{configDesc(7, 64), configDesc(7, 512)}
 
 type setup struct {
 	kind, request        byte
@@ -61,15 +74,25 @@ const (
 	reply
 	setAddress
 	setEndpoint
+	setSerial
+	readCoding
 )
 
-// All descriptors and responses fit in one EP0 packet. A nil reply with
-// action reply is a successful zero-length status packet.
-func (k *keyboard) control(s setup) ([]byte, action) {
-	if s.kind&0x80 == 0 && s.length != 0 {
-		return nil, stall
+// A nil reply with action reply is a successful zero-length status packet.
+func (d *controller) control(s setup) ([]byte, action) {
+	k := &d.keyboard
+	d.response = [2]byte{}
+	switch s.kind & 0x1f {
+	case 1: // interface
+		if s.index != 0 {
+			return d.serialControl(s)
+		}
+	case 2: // endpoint
+		if s.index != 0 && s.index != 0x80 && s.index != 0x81 {
+			return d.serialControl(s)
+		}
 	}
-	if s.kind&0x1f == 1 && s.index != 0 {
+	if s.kind&0x80 == 0 && s.length != 0 {
 		return nil, stall
 	}
 	var data []byte
@@ -79,7 +102,7 @@ func (k *keyboard) control(s setup) ([]byte, action) {
 		case 0x0100:
 			data = deviceDesc
 		case 0x0200:
-			data = config
+			data = config[d.speed]
 		case 0x0300:
 			data = languages
 		case 0x0301:
@@ -87,23 +110,23 @@ func (k *keyboard) control(s setup) ([]byte, action) {
 		case 0x0600:
 			data = qualifier
 		case 0x0700:
-			data = otherSpeed
+			data = otherSpeed[d.speed]
 		default:
 			return nil, stall
 		}
 	case 0x8106: // GET_DESCRIPTOR, interface
 		switch s.value {
 		case 0x2100:
-			data = config[18:27]
+			data = config[d.speed][18:27]
 		case 0x2200:
 			data = hidReport[:]
 		default:
 			return nil, stall
 		}
 	case 0x8000, 0x8100:
-		data = []byte{0, 0} // GET_STATUS
+		data = d.response[:] // GET_STATUS
 	case 0x8200:
-		data = []byte{0, 0}
+		data = d.response[:]
 		if s.index == 0x81 && k.halted {
 			data[0] = 1
 		}
@@ -113,7 +136,8 @@ func (k *keyboard) control(s setup) ([]byte, action) {
 		}
 		return nil, setAddress
 	case 0x8008:
-		data = []byte{k.configuration}
+		d.response[0] = k.configuration
+		data = d.response[:1]
 	case 0x0009: // SET_CONFIGURATION
 		if s.value > 1 {
 			return nil, stall
@@ -123,7 +147,7 @@ func (k *keyboard) control(s setup) ([]byte, action) {
 		log.Info().Uint8("configuration", k.configuration).Msg("Host selected USB configuration")
 		return nil, setEndpoint
 	case 0x810a:
-		data = []byte{0} // GET_INTERFACE
+		data = d.response[:1] // GET_INTERFACE
 	case 0x010b: // SET_INTERFACE
 		if s.value != 0 {
 			return nil, stall
@@ -143,7 +167,8 @@ func (k *keyboard) control(s setup) ([]byte, action) {
 		}
 		data = k.current[:]
 	case 0xa102: // GET_IDLE
-		data = []byte{k.idle}
+		d.response[0] = k.idle
+		data = d.response[:1]
 	case 0x210a: // SET_IDLE, in units of 4 ms
 		if byte(s.value) != 0 {
 			return nil, stall

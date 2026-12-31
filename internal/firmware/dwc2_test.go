@@ -16,7 +16,7 @@ func dmaBytes(addr uint32, n int) []byte {
 
 func (d *controller) event(ep uint32, event uint32) {
 	registers[interrupts] = inEvent
-	if ep == out0 {
+	if ep == out0 || ep == out3 {
 		registers[interrupts] = outEvent
 	}
 	registers[ep+epInt] = event
@@ -25,7 +25,7 @@ func (d *controller) event(ep uint32, event uint32) {
 	registers[interrupts] = 0
 }
 
-func (d *controller) request(t *testing.T, s setup) []byte {
+func (d *controller) setupPacket(t *testing.T, s setup) {
 	t.Helper()
 	if read32(out0)&enable == 0 || read32(out0+epDMA) != busAlias|rxAddr ||
 		read32(out0+epSize)>>29 == 0 {
@@ -34,18 +34,29 @@ func (d *controller) request(t *testing.T, s setup) []byte {
 	registers[rxAddr] = uint32(s.kind) | uint32(s.request)<<8 | uint32(s.value)<<16
 	registers[rxAddr+4] = uint32(s.index) | uint32(s.length)<<16
 	d.event(out0, setupDone|complete)
+}
+
+func (d *controller) request(t *testing.T, s setup) []byte {
+	t.Helper()
+	d.setupPacket(t, s)
 	if read32(in0)&epStall != 0 {
 		return nil
 	}
-	if read32(in0)&enable == 0 || read32(in0+epDMA) != busAlias|txAddr {
-		t.Fatal("no IN reply")
+	data := []byte{}
+	for {
+		if read32(in0)&enable == 0 || read32(in0+epDMA) != busAlias|txAddr {
+			t.Fatal("no IN reply")
+		}
+		n := int(read32(in0+epSize) & 0x7f)
+		if n > 64 || n+len(data) > int(s.length) {
+			t.Fatal("invalid reply length", n)
+		}
+		data = append(data, dmaBytes(txAddr, n)...)
+		d.event(in0, complete)
+		if n < 64 || len(data) == int(s.length) {
+			break
+		}
 	}
-	n := int(read32(in0+epSize) & 0x7f)
-	if n > 64 || n > int(s.length) {
-		t.Fatal("invalid reply length", n)
-	}
-	data := dmaBytes(txAddr, n)
-	d.event(in0, complete)
 	if s.kind&0x80 != 0 {
 		if read32(out0+epSize) != onePacket {
 			t.Fatal("no status stage")
@@ -76,7 +87,7 @@ func TestEnumerationAndRollover(t *testing.T) {
 			t.Fatalf("bad descriptor %x: %x", id, b)
 		}
 		if id == 0x0200 || id == 0x0700 {
-			if len(b) != 34 || b[2] != 34 || b[14] != 3 || b[15] != 0 || b[16] != 0 || int(b[25]) != len(hidReport) || b[29] != 0x81 || b[31] != 16 || b[33] != 1 {
+			if len(b) != 100 || b[2] != 100 || b[4] != 3 || b[14] != 3 || b[15] != 0 || b[16] != 0 || int(b[25]) != len(hidReport) || b[29] != 0x81 || b[31] != 16 || b[33] != 1 {
 				t.Fatalf("bad HID config %x", b)
 			}
 		} else if int(b[0]) != len(b) {
@@ -136,7 +147,7 @@ func TestEnumerationAndRollover(t *testing.T) {
 }
 
 func TestIdleAndHalt(t *testing.T) {
-	k := keyboard{configuration: 1, lastSent: ^uint32(0) - 10}
+	k := controller{keyboard: keyboard{configuration: 1, lastSent: ^uint32(0) - 10}}
 	k.control(setup{0x21, 10, 2 << 8, 0, 0})
 	if k.due(7988) || !k.due(7989) {
 		t.Fatal("idle period")
