@@ -142,6 +142,9 @@ func (v *fatVolume) next(c uint32) uint32 {
 }
 
 func locateMap(card blockDevice) ([2]uint32, bool) {
+	if _, ok := card.(*volume); ok {
+		return [2]uint32{0, 1}, true
+	}
 	var none [2]uint32
 	var b sector
 	if !card.read(0, &b) || le.Uint16(b[510:]) != 0xaa55 {

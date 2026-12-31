@@ -11,7 +11,11 @@ func Run() {
 	var card blockDevice
 	var sd sdCard
 	if sd.init() {
-		card = &sd
+		var reason string
+		card, reason = prepareCard(&sd)
+		if reason != "" {
+			log.Warn().Msg(reason)
+		}
 	}
 	p := bootPanel(cmdline, card)
 	if !usbPower() {
