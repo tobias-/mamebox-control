@@ -1,0 +1,53 @@
+name: Protobuf compatibility
+
+on:
+  pull_request:
+    branches: [master]
+  merge_group:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    name: Settings schema against master
+    runs-on: ubuntu-latest
+    steps:
+      # Compare the prospective merge with the exact master commit it includes.
+      - uses: actions/checkout@v7
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          path: baseline
+          persist-credentials: false
+      - name: Install verified Buf CLI
+        run: |
+          curl -fsSL --retry 3 https://github.com/bufbuild/buf/releases/download/v1.76.0/buf-Linux-x86_64 -o "$RUNNER_TEMP/buf"
+          echo "a5207dc47826c273d84ce310b803e802c44d5de7d00e999ab3f240905696a0b8  $RUNNER_TEMP/buf" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/buf"
+      - name: Verify the compatibility check
+        run: |
+          mkdir -p "$RUNNER_TEMP"/{old,new}
+          cd "$RUNNER_TEMP"
+          echo 'syntax = "proto3"; message Settings { bytes pins = 1; }' > old/settings.proto
+          echo 'syntax = "proto3"; message Settings { bytes pins = 1; bool extra = 2; }' > new/settings.proto
+          ./buf breaking new --against old
+          echo 'syntax = "proto3"; message Settings { bytes pins = 2; }' > new/settings.proto
+          ./buf build new
+          if ./buf breaking new --against old > result.txt 2>&1; then
+            echo "::error::Renumbering a persisted field should have failed"
+            exit 1
+          fi
+          grep -q 'pins' result.txt
+      - name: Check stored settings for breaking changes
+        run: |
+          test -s candidate/internal/configpb/settings.proto
+          test -s baseline/internal/configpb/settings.proto
+          "$RUNNER_TEMP/buf" breaking candidate/internal/configpb \
+            --against baseline/internal/configpb \
+            --config '{"version":"v2","breaking":{"use":["FILE"]}}' \
+            --against-config '{"version":"v2"}' --error-format=github-actions
