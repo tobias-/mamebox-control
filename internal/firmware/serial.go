@@ -5,18 +5,20 @@ package firmware
 const (
 	notifyEP = 1 << iota
 	logEP
-	discardEP
-	allSerial = notifyEP | logEP | discardEP
+	commandEP
+	allSerial = notifyEP | logEP | commandEP
 )
 
 var serialEPs = [...]uint32{in2, in3, out3}
 
 type serialPort struct {
+	terminal
 	coding                 [7]byte
 	dtr, notify, notifying bool
 	rearmOUT               bool
 	halted, restart, flush byte
 	failed                 bool
+	sendingReply           bool
 
 	// Keep the queue head until the last byte is acknowledged. A bus reset
 	// can then restart the interrupted record without losing later events.
@@ -45,6 +47,14 @@ func (d *controller) serialControl(req setup) ([]byte, action) {
 			dtr := req.value&1 != 0
 			if s.dtr != dtr {
 				s.dtr, s.notify = dtr, true
+				if !dtr {
+					s.terminal = terminal{}
+					if s.sendingReply {
+						s.flight, s.offset, s.size, s.sendingReply = 0, 0, 0, false
+						s.restart |= logEP
+						return nil, setSerial
+					}
+				}
 				log.Info().Bool("open", dtr).Msg("Serial port state changed")
 			}
 		case req.kind == 0x21 && req.request == 0x23: // SEND_BREAK, no UART
@@ -63,7 +73,7 @@ func (d *controller) serialControl(req setup) ([]byte, action) {
 		case req.kind == 0x01 && req.request == 11: // SET_INTERFACE
 			mask := byte(notifyEP)
 			if req.index == 2 {
-				mask = logEP | discardEP
+				mask = logEP | commandEP
 			}
 			s.halted &^= mask
 			s.restart |= mask
@@ -79,7 +89,7 @@ func (d *controller) serialControl(req setup) ([]byte, action) {
 		case 0x83:
 			mask = logEP
 		case 0x03:
-			mask = discardEP
+			mask = commandEP
 		default:
 			return nil, stall
 		}
@@ -113,10 +123,10 @@ func (d *controller) bulkSize() uint32 {
 	return 512
 }
 
-func (d *controller) armDiscard() {
-	// Consume writes (including terminal echo) without parsing or logging them.
+func (d *controller) armCommands() {
+	// Hold the DMA buffer until we have processed the whole packet.
 	write32(out3+epSize, onePacket|d.bulkSize())
-	write32(out3+epDMA, busAlias|discardAddr)
+	write32(out3+epDMA, busAlias|commandAddr)
 	write32(out3, read32(out3)&^setNAK|enable|clearNAK)
 }
 
@@ -168,6 +178,7 @@ func (d *controller) startSerial() {
 			ctl |= 3<<22 | 2<<18 | d.bulkSize() // bulk, FIFO 3
 			s.flight = 0
 		case out3:
+			s.rxSize, s.rxPos = 0, 0
 			ctl |= 2<<18 | d.bulkSize()
 			s.rearmOUT = true
 		}
@@ -210,12 +221,21 @@ func (d *controller) serialEvents(status uint32) {
 			if s.flight > 0 && event&complete != 0 {
 				s.offset += s.flight
 				if s.offset == s.size {
-					d.logs.pop()
+					if !s.sendingReply {
+						d.logs.pop()
+					}
+					s.sendingReply = false
 					s.size, s.offset = 0, 0
 				}
 			}
 			s.flight = 0
 		case out3:
+			if s.dtr && event&complete != 0 {
+				remaining := read32(out3+epSize) & 0x7ffff
+				if remaining <= d.bulkSize() {
+					s.rxSize, s.rxPos = d.bulkSize()-remaining, 0
+				}
+			}
 			s.rearmOUT = true
 		}
 	}
@@ -245,9 +265,14 @@ func (d *controller) serviceSerial(now uint32) {
 		return
 	}
 	blocked := s.restart | s.halted
-	if s.rearmOUT && blocked&discardEP == 0 {
-		d.armDiscard()
-		s.rearmOUT = false
+	if s.rearmOUT && blocked&commandEP == 0 {
+		if s.rxPos < s.rxSize {
+			s.receiveWord()
+		}
+		if s.rxPos == s.rxSize {
+			d.armCommands()
+			s.rearmOUT = false
+		}
 	}
 	if s.notify && !s.notifying && blocked&notifyEP == 0 {
 		state := [10]byte{0xa1, 0x20, 0, 0, 1, 0, 2, 0, 0, 0} // SERIAL_STATE
@@ -258,10 +283,17 @@ func (d *controller) serviceSerial(now uint32) {
 		s.notify, s.notifying = false, true
 		return
 	}
-	if !s.dtr || s.flight != 0 || blocked&logEP != 0 || d.logs == nil || d.logs.count == 0 {
+	if !s.dtr || s.flight != 0 || blocked&logEP != 0 {
 		return
 	}
+	if s.size == 0 && s.reply != "" {
+		s.size = copy(s.line[:], s.reply)
+		s.sendingReply, s.reply = true, ""
+	}
 	if s.size == 0 {
+		if s.interactive || s.cmd != 0 || d.logs == nil || d.logs.count == 0 {
+			return
+		}
 		s.size = d.logs.queue[d.logs.head].encode(&s.line)
 		if s.size == 0 {
 			d.logs.dropped++

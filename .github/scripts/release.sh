@@ -14,7 +14,7 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/dist" "$work/card"
-cp build/boot/{kernel.img,config.txt,cmdline.txt} setup.html README.md "$work/card/"
+cp build/boot/{kernel.img,config.txt,cmdline.txt,MAMEBOX.CFG} setup.html README.md "$work/card/"
 cp "$(go env GOROOT)/LICENSE" "$work/card/LICENSE-Go.txt"
 cp "$(go list -m -f '{{.Dir}}' github.com/usbarmory/tamago)/LICENSE" "$work/card/LICENSE-TamaGo.txt"
 printf '%s %s (%s)\n' "$name" "$version" "$revision" > "$work/card/version.txt"

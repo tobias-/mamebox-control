@@ -2,15 +2,35 @@
 
 A bare-metal USB keyboard for an original Raspberry Pi Zero v1.3 (BCM2835, ARMv6). The daughterboard has 14 signal wires and a ground. The default assumes four direction switches, two action buttons and Start per player. A single HID report represents everything held by both players. The Pi boots straight into Go firmware using [TamaGo](https://github.com/usbarmory/tamago). No Raspberry Pi OS installation is needed.
 
-**Hardware validation is still pending.** The firmware builds and its switch logic, reports and simulated USB exchanges pass host tests. Enumeration on a real Zero, the daughterboard wiring and end-to-end latency need a bench test.
+**Hardware validation is still pending.** The firmware builds and its switch logic, reports and simulated USB exchanges pass host tests. Enumeration and SD writes on a real Zero, the daughterboard wiring and end-to-end latency need a bench test.
 
 ## First boot and wiring test
 
 1. **Check the daughterboard with power disconnected.** Check that the black wire at physical pin 6 is the common ground and each normally open switch connects its signal to that ground when pressed. A continuity meter can check this with the board disconnected. Look for controller chips or a scanned matrix before using this direct switch configuration. Never connect 5 V to a GPIO. See the [Pi Zero v1.3 schematic](https://datasheets.raspberrypi.com/rpizero/raspberry-pi-zero-reduced-schematics.pdf) and [GPIO reference](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#gpio).
-2. Unzip the Pi Zero release on your computer. Copy its contents to the root of an empty FAT32 microSD card with an MBR partition table. Keep the unpacked copy on the computer. The card should contain `bootcode.bin`, `start.elf`, `fixup.dat`, `config.txt`, `cmdline.txt` and `kernel.img` together at the top level. Safely eject it.
+2. Unzip the Pi Zero release on your computer. Copy its contents to the root of an empty FAT32 microSD card with an MBR partition table. Keep the unpacked copy on the computer. The card should contain `bootcode.bin`, `start.elf`, `fixup.dat`, `config.txt`, `cmdline.txt`, `MAMEBOX.CFG` and `kernel.img` together at the top level. Safely eject it.
 3. For an initial USB check, you can leave the daughterboard off. With the card installed, connect a normal data-capable micro-USB cable to the [port marked USB closest to HDMI](https://pip-assets.raspberrypi.com/categories/685-app-notes-guides-whitepapers/documents/RP-009276-WP-1-Using%20OTG%20mode%20on%20Raspberry%20Pi%20SBCs.pdf). Leave PWR IN empty. The host should see the **MAMEbox** keyboard and a USB serial port on the same cable. A steady green ACT light means the host selected the USB configuration.
-4. Unplug the Pi before fitting the verified daughterboard. Open **setup.html** from your computer in a browser. Reconnect the Pi with all switches released and sticks centered until the green light stays on. Click **Start mapping**. Briefly hold and release each requested control by itself. Use straight directions during setup. The page uses physical key codes, so avoid typing on your regular keyboard. The page works offline.
-5. Check the 14 GPIO numbers against the wiring. Expand **Daughterboard wiring and detected controls** to see board holes, header positions, colors and assignments. Click **Download cmdline.txt**, unplug the Pi, then replace the file of that name on the card. Eject the card and reboot. The Pi now sends MAME keys. Repeat setup any time by restoring the single line `mamebox=probe`.
+4. Unplug the Pi before fitting the verified daughterboard. Reconnect it with the joysticks centered and all buttons released. Open the **USB serial port** in a terminal that asserts DTR. On Linux with [pySerial](https://pyserial.readthedocs.io/en/latest/tools.html), use the command below, replacing the device name if needed.
+
+   ```sh
+   python3 -m serial.tools.miniterm /dev/ttyACM0 115200
+   ```
+
+5. Type **`setup`** and press Enter. Commands work even when logging is off. Enable local echo in your terminal if you want to see what you type. The Pi releases keyboard keys and prompts for each control. Press one direction or button, hold it briefly and release it before the next prompt. The default covers Up, Down, Left, Right, Button 1, Button 2 and Start for each player. Use `setup 3` only for a board with three action buttons per player and 16 distinct inputs.
+6. Review the GPIO numbers printed for both players. Type **`save`** and press Enter. Wait for **Saved and verified MAMEBOX.CFG** before unplugging. The new mapping works immediately and loads on subsequent boots. No SD card removal or reboot is needed.
+
+Use `undo` to repeat the previous assignment, `cancel` to discard the candidate, or `help` for a reminder. A serial disconnect or two minutes of inactivity before saving cancels setup. A duplicate switch or diagonal requires release and a retry. The wizard waits for 15 ms of stable press and release. A failed write leaves the live mapping unchanged and lets you retry or cancel.
+
+### SD card settings
+
+The release includes **`MAMEBOX.CFG`**, a preallocated 1,024-byte file. When upgrading an earlier installation, add this file if missing and replace `kernel.img`. **Keep an existing MAMEBOX.CFG when updating.** The Pi stores two generations with CRCs. It writes one sector in the older slot, reads it back and checks the contents before applying the controls. It never rewrites the FAT, directory entries or `cmdline.txt`.
+
+Use an SD v2 or newer card with a single FAT32 boot volume, 512-byte sectors and a standard MBR FAT32 partition (type 0x0B or 0x0C). A FAT32 volume starting at sector zero also works. The firmware uses the Pi's [BCM2835 EMMC controller](https://datasheets.raspberrypi.com/bcm2835/bcm2835-peripherals.pdf) on the onboard SD pins. Keep the settings file in the root directory. Setup reports unavailable storage before requesting any inputs.
+
+The newest valid saved mapping overrides the pin assignments in `cmdline.txt`. Debounce and logging options still come from that file. With no saved mapping the Pi uses `cmdline.txt`, initially `mamebox=probe`. To reset, back up `MAMEBOX.CFG` and replace it with a blank copy from the ZIP while the Pi is off.
+
+### Optional offline browser setup
+
+With no saved mapping and `mamebox=probe`, open **setup.html** from the unpacked release on your computer. Click **Start mapping**, follow the prompts, check the wiring table and download `cmdline.txt`. Replace that file on the card with the Pi unplugged, eject the card and reboot. The browser uses physical key codes, so avoid typing on your regular keyboard during this method.
 
 ### Daughterboard wiring
 
@@ -62,7 +82,7 @@ Hold Player 1 up-right, Player 2 down-left, all four action buttons and both Sta
 
 ## Read the USB serial log
 
-The Pi exposes a [CDC ACM serial port](https://docs.kernel.org/usb/acm.html) next to the keyboard. It uses the same USB data cable and leaves GPIO14 and GPIO15 available for switches. The port sends one JSON event per line. It ignores incoming data.
+The Pi exposes a [CDC ACM serial port](https://docs.kernel.org/usb/acm.html) next to the keyboard. It uses the same USB data cable and leaves GPIO14 and GPIO15 available for switches. Outside setup the port sends one JSON event per line. Type `setup` and press Enter for interactive prompts. Prompts pause the log stream and work with `log_level=off`.
 
 Open the port in a serial terminal that asserts DTR. The initial setting is 115200 baud, 8N1. The virtual baud rate has no effect on USB throughput. On Linux, select the new `/dev/ttyACM*` device. On macOS look for `/dev/cu.usbmodem*`, and on Windows select the new COM port. For example, with [pySerial](https://pyserial.readthedocs.io/en/latest/tools.html) installed on Linux, run
 
@@ -89,7 +109,7 @@ To test on hardware, open the port at `trace`, pause the reader, and repeat the 
 | ACT light after boot | Check |
 | --- | --- |
 | Off | Check boot files, cable, port and host enumeration. |
-| Two flashes repeating | Missing or invalid mapping. Read the serial error if USB is available. Restore `mamebox=probe` in cmdline.txt. |
+| Two flashes repeating | Missing or invalid mapping. Run `setup` on the serial port, or restore `mamebox=probe` in cmdline.txt. |
 | Three flashes | VideoCore USB power request failed. Check power and the matched boot files. |
 | Four flashes | DWC2 reset, mode switch or FIFO initialization timed out. |
 | Five flashes | USB control or keyboard DMA error. Power cycle and record the host USB log. |
@@ -110,7 +130,7 @@ make release
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 
-`make build` produces the linked ELF and boot image under build/. `make release` also needs Bash, curl, zip, unzip and sha256sum. It packages the firmware with [pinned Raspberry Pi boot files](https://github.com/raspberrypi/firmware/tree/5ae53961ff9a22870b45df22d8461469aedc939f/boot), verified by SHA-256, in `dist/mamebox-control_dev_pizero.zip`. Use the complete ZIP for a new card. For updates replace kernel.img only to preserve a working pin map.
+`make build` produces the linked ELF and boot image under build/. `make release` also needs Bash, curl, zip, unzip and sha256sum. It packages the firmware with [pinned Raspberry Pi boot files](https://github.com/raspberrypi/firmware/tree/5ae53961ff9a22870b45df22d8461469aedc939f/boot), verified by SHA-256, in `dist/mamebox-control_dev_pizero.zip`. Use the complete ZIP for a new card. For updates keep your settings files and replace `kernel.img`. Add the blank `MAMEBOX.CFG` only if missing.
 
 - `cmd/mamebox` enters the firmware. `cmd/mkimage` flattens ELF load segments, clears BSS and adds a jump at 0x8000. Runtime vectors start at 0x100000 and text at 0x110000.
 - `internal/firmware` contains the Go board hooks, [VideoCore mailbox](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface), GPIO and USB drivers. The ARM image polls hardware registers directly. Host tests use a register model to exercise USB control, interrupt and bulk transfers.

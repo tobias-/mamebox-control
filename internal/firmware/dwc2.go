@@ -48,7 +48,7 @@ const (
 	keysAddr    = 0x22200
 	notifyAddr  = 0x22300
 	logAddr     = 0x22400
-	discardAddr = 0x22500 // 512 bytes
+	commandAddr = 0x22500 // 512 bytes
 )
 
 type controller struct {

@@ -13,6 +13,7 @@ build:
 	$(PI_GO) build -trimpath -ldflags '-T 0x110000 -R 0x1000' -o build/mamebox.elf ./cmd/mamebox
 	go run ./cmd/mkimage build/mamebox.elf build/boot/kernel.img
 	cp config.txt cmdline.txt build/boot/
+	for i in 1 2; do printf MAMEBOX1 | dd bs=512 count=1 conv=sync status=none; done > build/boot/MAMEBOX.CFG
 
 clean:
 	rm -rf build dist
