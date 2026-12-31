@@ -14,7 +14,7 @@ const (
 	MinSize = 0x110000 - Load + 4
 	// Handoff is zero on disk. Only the loader sets it in the RAM copy.
 	Handoff = 20
-	magic   = "MBOXPI02" // FAT32 kernel slots and MBBOOT02 boot selection
+	magic   = "MBOXPI03" // FAT32 kernel slots and MBBOOT03 boot selection
 	digest  = 24
 )
 

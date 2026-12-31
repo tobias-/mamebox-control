@@ -1,13 +1,10 @@
+//go:build !bootselector
+
 package firmware
 
 import "github.com/soypat/lfs"
 
-const (
-	partitionTable = 446
-	entrySize      = 16
-	lfsType        = 0xda // Non-FAT data, so hosts leave the volume alone.
-	settingsName   = "MAMEBOX.CFG"
-)
+const settingsName = "MAMEBOX.CFG"
 
 // prepareCard runs before USB startup. Only a sole 64 MiB FAT32 primary
 // partition can trigger provisioning. Never resize a boot filesystem.

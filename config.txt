@@ -1,5 +1,5 @@
 arm_64bit=0
-kernel=kernel.img
+kernel=loader.bin
 kernel_address=0x8000
 disable_commandline_tags=1
 enable_uart=0

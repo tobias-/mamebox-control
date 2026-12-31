@@ -36,18 +36,28 @@ func onCard(t *testing.T, card blockDevice) panel {
 
 func bootTest(t *testing.T, card blockDevice) (panel, []byte) {
 	t.Helper()
+	p, img := startBoot(t, card)
+	if p.boot.starting {
+		confirmTest(t, &p)
+	}
+	return p, img
+}
+
+func startBoot(t *testing.T, card blockDevice) (panel, []byte) {
+	t.Helper()
+	img := bootImage(card)
+	if img == nil {
+		t.Fatal("boot selector did not find a valid kernel")
+	}
+	handoff := le.Uint32(img[firmwareimage.Handoff:])
+	le.PutUint32(img[firmwareimage.Handoff:], 0)
+	if !firmwareimage.Valid(img, nil) {
+		t.Fatal("invalid handoff")
+	}
 	p := onCard(t, card)
-	img := p.boot.choose(p.settings.(*volume), 0)
-	if img != nil {
-		handoff := le.Uint32(img[firmwareimage.Handoff:])
-		le.PutUint32(img[firmwareimage.Handoff:], 0)
-		if !firmwareimage.Valid(img, nil) {
-			t.Fatal("invalid handoff")
-		}
-		p = onCard(t, card)
-		if p.boot.choose(p.settings.(*volume), handoff) != nil {
-			t.Fatal("recursive boot")
-		}
+	p.boot.attach(p.settings.(*volume), handoff)
+	if p.boot.vol == nil {
+		t.Fatal("application rejected handoff")
 	}
 	return p, img
 }
@@ -245,7 +255,7 @@ func TestSerialFirmware(t *testing.T) {
 			t.Fatal(err)
 		}
 		sendFirmware(t, &p, path, prompt)
-		if p.boot.running != factory || p.boot.active != factory {
+		if p.boot.running != slotA || p.boot.active != slotA {
 			t.Fatal("live firmware changed")
 		}
 		var info lfs.FileInfo
@@ -280,14 +290,52 @@ func confirmTest(t *testing.T, p *panel) {
 	d.configuration = 1
 	p.scan(d, 1)
 	p.scan(d, 4000000)
-	if !p.boot.trial {
-		t.Fatal("unacknowledged keyboard confirmed trial")
+	if !p.boot.confirming() {
+		t.Fatal("unacknowledged keyboard confirmed boot")
 	}
 	d.hidOK = true
 	p.scan(d, 4000001)
 	p.scan(d, 7000001)
-	if p.boot.trial || p.boot.active != p.boot.running {
-		t.Fatal("healthy trial was not committed")
+	if p.boot.confirming() || p.boot.active != p.boot.running {
+		t.Fatal("healthy startup was not committed")
+	}
+}
+
+func TestConfirmedBootFailure(t *testing.T) {
+	for _, failure := range []string{"bad file", "before entry", "before HID"} {
+		t.Run(failure, func(t *testing.T) {
+			card := newUpdateCard()
+			p, first := bootTest(t, card)
+			stage(t, &p.boot, testImage(1))
+			p, _ = bootTest(t, card)
+			confirmTest(t, &p)
+			p, _ = bootTest(t, card) // successful normal boot preserves previous
+			if p.boot.active != slotB || p.boot.previous != slotA {
+				t.Fatal("lost rollback choice")
+			}
+			switch failure {
+			case "bad file":
+				sectors := p.boot.vol.kernelSectors(slotB, false)
+				card.sectors[sectors[3]][0] ^= 1
+			case "before entry":
+				img := bootImage(card)
+				if img == nil || le.Uint32(img[firmwareimage.Handoff:])&watchdogFlag == 0 {
+					t.Fatal("ordinary boot missing watchdog")
+				}
+			case "before HID":
+				q, _ := startBoot(t, card)
+				q.scan(&controller{}, 4000000)
+				if !q.boot.starting || q.boot.trial {
+					t.Fatal("cleared boot attempt early")
+				}
+			}
+			for range 2 {
+				q, got := bootTest(t, card)
+				if !bytes.Equal(got, first) || q.boot.active != slotA || q.boot.previous != noSlot {
+					t.Fatal("failed to stay on previous kernel")
+				}
+			}
+		})
 	}
 }
 
@@ -295,15 +343,15 @@ func TestTrialRollback(t *testing.T) {
 	c := newUpdateCard()
 	p, _ := bootTest(t, c)
 	a, b := testImage(1), testImage(2)
-	if msg := stage(t, &p.boot, a); p.boot.next != slotA {
+	if msg := stage(t, &p.boot, a); p.boot.next != slotB {
 		t.Fatal(msg)
 	}
 	// Simulate a reset before the trial firmware has entered Go.
-	if handed := p.boot.choose(p.settings.(*volume), 0); handed == nil {
+	if handed := bootImage(c); handed == nil {
 		t.Fatal("trial not loaded")
 	}
 	p, got := bootTest(t, c)
-	if got != nil || p.boot.active != factory || p.boot.trial {
+	if !bytes.Equal(got, testImage(0)) || p.boot.active != slotA || p.boot.trial {
 		t.Fatal("did not recover from failure before entry")
 	}
 	stage(t, &p.boot, a)
@@ -322,7 +370,7 @@ func TestTrialRollback(t *testing.T) {
 	p, _ = bootTest(t, c)
 	confirmTest(t, &p)
 	p, got = bootTest(t, c)
-	if !bytes.Equal(got, b) || p.boot.previous != slotA {
+	if !bytes.Equal(got, b) || p.boot.previous != slotB {
 		t.Fatal("confirmation not durable")
 	}
 	d := &controller{}
@@ -333,10 +381,10 @@ func TestTrialRollback(t *testing.T) {
 		p.scan(d, 100)
 		return d.serial.reply
 	}
-	if msg := command("rollback"); p.boot.next != slotA || p.boot.restarting || p.boot.running != slotB {
+	if msg := command("rollback"); p.boot.next != slotB || p.boot.restarting || p.boot.running != slotC {
 		t.Fatal(msg)
 	}
-	if msg := command("version"); !strings.Contains(msg, "running=kernel_b.img") || !strings.Contains(msg, "next=kernel_a.img") {
+	if msg := command("version"); !strings.Contains(msg, "running=kernel_c.img") || !strings.Contains(msg, "next=kernel_b.img") {
 		t.Fatal(msg)
 	}
 	command("cancel")
@@ -356,7 +404,7 @@ func TestTrialRollback(t *testing.T) {
 	}
 }
 
-func TestRollbackToFactory(t *testing.T) {
+func TestRollbackToInitialBuild(t *testing.T) {
 	c := newUpdateCard()
 	p, _ := bootTest(t, c)
 	stage(t, &p.boot, testImage(3))
@@ -365,17 +413,17 @@ func TestRollbackToFactory(t *testing.T) {
 	s := serialPort{}
 	s.cmd = cmdRollback
 	p.updates(&s, 1)
-	if p.boot.next != factory || p.boot.running != slotA {
+	if p.boot.next != slotA || p.boot.running != slotB {
 		t.Fatal(s.reply)
 	}
 	p, img := bootTest(t, c)
-	if img != nil || !p.boot.trial || p.boot.running != factory {
-		t.Fatal("factory trial missing")
+	if !bytes.Equal(img, testImage(0)) || !p.boot.trial || p.boot.running != slotA {
+		t.Fatal("slotA trial missing")
 	}
 	confirmTest(t, &p)
 	p, _ = bootTest(t, c)
-	if p.boot.active != factory || p.boot.previous != slotA {
-		t.Fatal("factory selection lost")
+	if p.boot.active != slotA || p.boot.previous != slotB {
+		t.Fatal("slotA selection lost")
 	}
 }
 
@@ -386,7 +434,7 @@ func TestRejectInvalidAndInterruptedUpdate(t *testing.T) {
 	bad[len(bad)-1] ^= 1
 	stage(t, &p.boot, bad)
 	var info lfs.FileInfo
-	if c.sectors[rootSector+slotCluster-2] != nil || p.boot.vol.fs.Stat(slotA.name(), &info) == nil || p.boot.next != noSlot {
+	if c.sectors[rootSector+slotCluster-1] != nil || p.boot.vol.fs.Stat(slotB.name(), &info) == nil || p.boot.next != noSlot {
 		t.Fatal("invalid staging image reached a slot")
 	}
 	img := testImage(3)
@@ -422,7 +470,7 @@ func TestAtomicSettings(t *testing.T) {
 	other := first
 	other[0], other[1] = other[1], other[0]
 	fresh := func() *sparseCard {
-		c := newSD()
+		c := newUpdateCard()
 		p, _ := bootTest(t, c)
 		if reason := saveMap(p.settings, first); reason != "" {
 			t.Fatal(reason)
@@ -453,7 +501,7 @@ func TestAtomicSettings(t *testing.T) {
 }
 
 func TestUpgradeSettings(t *testing.T) {
-	c := newSD()
+	c := newUpdateCard()
 	p, _ := bootTest(t, c)
 	old := newCard()
 	file, reason := legacySettings(old)
@@ -482,7 +530,7 @@ func TestUpgradeSettings(t *testing.T) {
 func TestUploadCancellation(t *testing.T) {
 	for _, how := range []string{"DTR", "timeout", "reset", "cancel"} {
 		t.Run(how, func(t *testing.T) {
-			c := newSD()
+			c := newUpdateCard()
 			p, _ := bootTest(t, c)
 			d := serialFixture(t, 0)
 			d.logs = nil
@@ -523,7 +571,7 @@ func TestUploadCancellation(t *testing.T) {
 }
 
 func TestCleanOwnedTempFilesOnly(t *testing.T) {
-	c := newSD()
+	c := newUpdateCard()
 	p, _ := bootTest(t, c)
 	for _, path := range []string{bootTemp, configTemp, uploadTemp, "/tmp/unrelated"} {
 		var f lfs.File
@@ -550,13 +598,13 @@ func TestRecheckImageAtBoot(t *testing.T) {
 	c := newUpdateCard()
 	p, _ := bootTest(t, c)
 	stage(t, &p.boot, testImage(1))
-	sectors := p.boot.vol.kernelSectors(slotA, false)
+	sectors := p.boot.vol.kernelSectors(slotB, false)
 	if len(sectors) < 9 {
 		t.Fatal("missing FAT boot slot")
 	}
 	c.sectors[sectors[8]][0] ^= 1
 	p, img := bootTest(t, c)
-	if img != nil || p.boot.trial || p.boot.running != factory || p.boot.next != noSlot {
+	if !bytes.Equal(img, testImage(0)) || p.boot.trial || p.boot.running != slotA || p.boot.next != noSlot {
 		t.Fatal("ran damaged image")
 	}
 }

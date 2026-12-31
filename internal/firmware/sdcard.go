@@ -21,8 +21,7 @@ const (
 )
 
 type sdCard struct {
-	usb          *controller
-	panel        *panel
+	service      func(uint32)
 	highCapacity bool
 }
 
@@ -40,8 +39,8 @@ func (c *sdCard) wait(reg, mask, want uint32) bool {
 		if now-start > 500000 {
 			return false
 		}
-		if c.usb != nil {
-			c.panel.serviceIO(c.usb, now)
+		if c.service != nil {
+			c.service(now)
 		}
 	}
 }
@@ -154,8 +153,8 @@ func (c *sdCard) read(lba uint32, data *sector) bool  { return c.transfer(lba, d
 func (c *sdCard) write(lba uint32, data *sector) bool { return c.transfer(lba, data, true) }
 
 func (c *sdCard) transfer(lba uint32, data *sector, write bool) bool {
-	if c.usb != nil {
-		c.panel.serviceIO(c.usb, micros())
+	if c.service != nil {
+		c.service(micros())
 	}
 	if !c.highCapacity {
 		if lba > ^uint32(0)/512 {

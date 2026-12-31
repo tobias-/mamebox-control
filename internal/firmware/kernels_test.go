@@ -40,6 +40,11 @@ func newUpdateCard() *sparseCard {
 			}
 		}
 	}
+	for off, img := 0, testImage(0); off < len(img); off += pageBytes {
+		var b sector
+		copy(b[:], img[off:])
+		c.sectors[rootSector+slotCluster-2+3*uint32(off/pageBytes)] = &b
+	}
 	return c
 }
 
@@ -68,7 +73,7 @@ func TestFATReadbackFailure(t *testing.T) {
 		confirmTest(t, &p)
 	}
 	v := p.boot.vol
-	target := v.kernelSectors(slotC, false)
+	target := v.kernelSectors(slotA, false)
 	v.card = corruptSlotCard{c, target[12]}
 	stage(t, &p.boot, testImage(3))
 	p, got := bootTest(t, c)
@@ -84,13 +89,13 @@ func TestLittleFSBootChoiceDoesNotSelectFAT(t *testing.T) {
 	stage(t, &p.boot, testImage(1))
 	var old [16]byte
 	copy(old[:], "MBBOOT01")
-	old[8], old[9], old[10] = byte(slotA), byte(factory), byte(noSlot)
+	old[8], old[9], old[10] = byte(slotB), 0, 4
 	le.PutUint32(old[12:], crc32.ChecksumIEEE(old[:12]))
 	if !p.boot.vol.atomicWrite(bootTemp, bootName, old[:]) {
 		t.Fatal("legacy selection")
 	}
 	p, got := bootTest(t, c)
-	if got != nil || p.boot.active != factory || p.boot.previous != noSlot || p.boot.vol == nil {
+	if !bytes.Equal(got, testImage(0)) || p.boot.active != slotA || p.boot.previous != noSlot || p.boot.vol == nil {
 		t.Fatal("reused incompatible slot IDs")
 	}
 }
@@ -98,7 +103,8 @@ func TestLittleFSBootChoiceDoesNotSelectFAT(t *testing.T) {
 func TestFATGenerations(t *testing.T) {
 	c := newUpdateCard()
 	p, _ := bootTest(t, c)
-	var previous, current []byte
+	var previous []byte
+	current := testImage(0)
 	for n := byte(1); n <= 5; n++ {
 		want := testImage(n)
 		before := p.boot.selection
@@ -137,21 +143,21 @@ func TestFATGenerations(t *testing.T) {
 
 func TestRejectUnsafeBootSlot(t *testing.T) {
 	for name, damage := range map[string]func(*sparseCard){
-		"missing":         func(c *sparseCard) { c.sectors[rootSector][32] = 0xe5 },
-		"read only":       func(c *sparseCard) { c.sectors[rootSector][32+11] = 1 },
-		"wrong size":      func(c *sparseCard) { c.sectors[rootSector][32+28] = 1 },
-		"bad signature":   func(c *sparseCard) { c.sectors[rootSector+slotCluster-2+3*(slotBytes/pageBytes-1)][0] = 0 },
-		"mirror mismatch": func(c *sparseCard) { c.sectors[fat+1025][0] ^= 1 },
+		"missing":         func(c *sparseCard) { c.sectors[rootSector][64] = 0xe5 },
+		"read only":       func(c *sparseCard) { c.sectors[rootSector][64+11] = 1 },
+		"wrong size":      func(c *sparseCard) { c.sectors[rootSector][64+28] = 1 },
+		"bad signature":   func(c *sparseCard) { c.sectors[rootSector+slotCluster-1+3*(slotBytes/pageBytes-1)][0] = 0 },
+		"mirror mismatch": func(c *sparseCard) { c.sectors[fat+1025][4] ^= 1 },
 		"loop": func(c *sparseCard) {
 			for _, lba := range []uint32{fat + 1, fat + 1025} {
-				le.PutUint32(c.sectors[lba][:], slotCluster)
+				le.PutUint32(c.sectors[lba][4:], slotCluster+1)
 			}
 		},
-		"cross link": func(c *sparseCard) { le.PutUint16(c.sectors[rootSector][64+26:], slotCluster+3) },
-		"cross link to recovery": func(c *sparseCard) {
+		"cross link": func(c *sparseCard) { le.PutUint16(c.sectors[rootSector][96+26:], slotCluster+4) },
+		"cross link to selector": func(c *sparseCard) {
 			e := c.sectors[rootSector][128:]
-			copy(e, "KERNEL  IMG")
-			le.PutUint16(e[26:], slotCluster+6)
+			copy(e, "LOADER  BIN")
+			le.PutUint16(e[26:], slotCluster+7)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

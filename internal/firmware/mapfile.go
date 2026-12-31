@@ -1,7 +1,8 @@
+//go:build !bootselector
+
 package firmware
 
 import (
-	"encoding/binary"
 	"hash/crc32"
 
 	"github.com/tobias-/mamebox-control/internal/configpb"
@@ -10,13 +11,6 @@ import (
 
 // Each generation fits in one sector on both LittleFS and legacy FAT cards.
 const mapMagic = "MAMEBOX1"
-
-type sector [512]byte
-
-type blockDevice interface {
-	read(lba uint32, data *sector) bool
-	write(lba uint32, data *sector) bool
-}
 
 type pinMap [16]uint8
 
@@ -57,8 +51,6 @@ type mapFile struct {
 	pins    pinMap
 	config  *configpb.Settings
 }
-
-var le = binary.LittleEndian
 
 // Each sector contains magic, generation, payload length, Settings and CRC32.
 const settingsCapacity = 508 - 18
@@ -209,4 +201,29 @@ func locateMap(card blockDevice) ([2]uint32, bool) {
 		}
 	}
 	return none, root >= 0x0ffffff8
+}
+
+func (v *volume) readSettings(records *[2]sector) (int, bool) {
+	var raw [2 * pageBytes]byte
+	n, ok := v.readSmall(settingsName, raw[:])
+	if !ok || (n != pageBytes && n != len(raw)) {
+		return 0, false
+	}
+	records[0] = sector(raw[:])
+	if n == len(raw) {
+		records[1] = sector(raw[pageBytes:])
+		i := newest(records[:]).current
+		if i < 0 || !v.atomicWrite(configTemp, settingsName, records[i][:]) {
+			return 0, false
+		}
+		records[0] = records[i]
+	}
+	return 1, true
+}
+
+func (v *volume) replaceSettings(_ int, data *sector) string {
+	if !v.atomicWrite(configTemp, settingsName, data[:]) {
+		return "LittleFS write or verification failed."
+	}
+	return ""
 }

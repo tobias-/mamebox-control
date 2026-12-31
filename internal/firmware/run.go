@@ -1,6 +1,8 @@
-//go:build tamago
+//go:build tamago && !bootselector
 
 package firmware
+
+import "github.com/tobias-/mamebox-control/internal/firmwareimage"
 
 // Run scans the arcade controls and services the USB device indefinitely.
 func Run() {
@@ -14,7 +16,9 @@ func Run() {
 		card = &sd
 	}
 	p := bootPanel(cmdline, card)
-	p.selectFirmware()
+	if v, ok := p.settings.(*volume); ok {
+		p.boot.attach(v, read32(firmwareimage.Load+firmwareimage.Handoff))
+	}
 	if !usbPower() {
 		log.Error().Msg("USB power request failed")
 		fault(3)
@@ -24,7 +28,7 @@ func Run() {
 	if !usb.init() {
 		fault(4)
 	}
-	sd.usb, sd.panel = &usb, &p
+	sd.service = func(now uint32) { p.serviceIO(&usb, now) }
 	if p.boot.vol != nil {
 		p.boot.vol.poll = func() { p.serviceIO(&usb, micros()) }
 	}

@@ -12,7 +12,7 @@ import (
 const slotBytes = 16 << 20
 
 func (s slot) shortName() string {
-	return [...]string{"KERNEL  IMG", "KERNEL_AIMG", "KERNEL_BIMG", "KERNEL_CIMG"}[s]
+	return [...]string{"", "KERNEL_AIMG", "KERNEL_BIMG", "KERNEL_CIMG"}[s]
 }
 
 type fatWalk struct {
@@ -129,7 +129,7 @@ func (v *volume) readKernel(id slot) []byte {
 }
 
 // Write only data sectors of the spare, never the FAT, directory entries,
-// recovery kernel or either retained generation. Write the header last,
+// selector or either retained generation. Write the header last,
 // then compare the entire logical file with the verified bytes in RAM.
 func (v *volume) copyKernel(id slot, img []byte) bool {
 	sectors := v.kernelSectors(id, true)

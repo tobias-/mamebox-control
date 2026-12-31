@@ -1,3 +1,5 @@
+//go:build !bootselector
+
 package firmware
 
 import (
@@ -29,7 +31,7 @@ func (m *bootManager) unavailable() string {
 	switch {
 	case m.vol == nil:
 		return "Firmware updates require a working LittleFS partition.\r\n"
-	case m.trial:
+	case m.confirming():
 		return "Wait for firmware confirmation.\r\n"
 	case m.next != noSlot:
 		return "Trial already queued. Type cancel to clear it.\r\n"

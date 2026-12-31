@@ -11,13 +11,18 @@ build:
 	mkdir -p build/boot
 	go build -o build/tamago github.com/usbarmory/tamago/cmd/tamago
 	$(PI_GO) vet ./cmd/mamebox
+	$(PI_GO) vet -tags bootselector ./cmd/selector
+	$(PI_GO) build -tags bootselector -trimpath -ldflags '-T 0x110000 -R 0x1000' -o build/selector.elf ./cmd/selector
+	go run ./cmd/mkimage -loader build/selector.elf build/boot/loader.bin
 	$(PI_GO) build -trimpath -ldflags '-T 0x110000 -R 0x1000 -X $(FIRMWARE).buildVersion=$(VERSION) -X $(FIRMWARE).buildRevision=$(or $(REVISION),unknown)' -o build/mamebox.elf ./cmd/mamebox
-	go run ./cmd/mkimage build/mamebox.elf build/boot/kernel.img
+	go run ./cmd/mkimage build/mamebox.elf build/kernel.img
+	rm -f build/boot/kernel.img
 	for slot in a b c; do \
 		file="build/boot/kernel_$$slot.img"; \
 		truncate -s 0 "$$file" && truncate -s 16M "$$file" && \
 		printf 'KERNEL_%sIMG' "$$slot" | tr a-z A-Z | dd of="$$file" bs=512 seek=32767 conv=notrunc status=none || exit 1; \
 	done
+	dd if=build/kernel.img of=build/boot/kernel_a.img bs=1M conv=notrunc status=none
 	cp config.txt cmdline.txt build/boot/
 	for i in 1 2; do printf MAMEBOX1 | dd bs=512 count=1 conv=sync status=none; done > build/boot/MAMEBOX.CFG
 

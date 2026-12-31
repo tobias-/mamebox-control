@@ -1,3 +1,5 @@
+//go:build !bootselector
+
 package firmware
 
 import (
@@ -235,7 +237,7 @@ func (p *panel) serviceIO(d *controller, now uint32) {
 }
 
 func (p *panel) scan(d *controller, now uint32) uint32 {
-	if p.boot.trial && p.boot.vol != nil {
+	if p.boot.confirming() && p.boot.vol != nil {
 		p.boot.confirm(now, d.hidOK && d.configuration == 1 && !d.halted && !d.serial.failed && p.storageError == "")
 	}
 	if p.setup.mask == 0 && (d.serial.z != nil || p.transfer != nil || d.serial.cmd != 0 || p.boot.restarting || d.serial.draining) {

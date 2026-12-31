@@ -2,6 +2,7 @@ package firmware
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io/fs"
 
@@ -14,6 +15,21 @@ const (
 	pageBytes = 512
 	eraseSize = 4096
 )
+
+const (
+	partitionTable = 446
+	entrySize      = 16
+	lfsType        = 0xda // Non-FAT data, so hosts leave the volume alone.
+)
+
+var le = binary.LittleEndian
+
+type sector [512]byte
+
+type blockDevice interface {
+	read(lba uint32, data *sector) bool
+	write(lba uint32, data *sector) bool
+}
 
 var errSD = errors.New("SD transfer failed or outside settings partition")
 
@@ -127,29 +143,4 @@ func (v *volume) atomicWrite(tmp, path string, data []byte) bool {
 	}
 	n, ok := v.readSmall(path, check[:])
 	return ok && bytes.Equal(check[:n], data)
-}
-
-func (v *volume) readSettings(records *[2]sector) (int, bool) {
-	var raw [2 * pageBytes]byte
-	n, ok := v.readSmall(settingsName, raw[:])
-	if !ok || (n != pageBytes && n != len(raw)) {
-		return 0, false
-	}
-	records[0] = sector(raw[:])
-	if n == len(raw) {
-		records[1] = sector(raw[pageBytes:])
-		i := newest(records[:]).current
-		if i < 0 || !v.atomicWrite(configTemp, settingsName, records[i][:]) {
-			return 0, false
-		}
-		records[0] = records[i]
-	}
-	return 1, true
-}
-
-func (v *volume) replaceSettings(_ int, data *sector) string {
-	if !v.atomicWrite(configTemp, settingsName, data[:]) {
-		return "LittleFS write or verification failed."
-	}
-	return ""
 }

@@ -29,8 +29,12 @@ func main() {
 }
 
 func run(args []string) error {
+	loader := len(args) > 0 && args[0] == "-loader"
+	if loader {
+		args = args[1:]
+	}
 	if len(args) != 2 {
-		return errors.New("usage: mkimage firmware.elf kernel.img")
+		return errors.New("usage: mkimage [-loader] input.elf output.img")
 	}
 	f, err := elf.Open(args[0])
 	if err != nil {
@@ -40,6 +44,13 @@ func run(args []string) error {
 	img, err := image(f)
 	if err := errors.Join(err, f.Close()); err != nil {
 		return err
+	}
+	// Only application kernels can be installed over the serial port.
+	if !loader {
+		firmwareimage.Seal(img)
+		if !firmwareimage.Valid(img, nil) {
+			return errors.New("invalid firmware image")
+		}
 	}
 	if err := os.WriteFile(args[1], img, 0644); err != nil {
 		return err
@@ -83,10 +94,6 @@ func image(f *elf.File) ([]byte, error) {
 				return nil, err
 			}
 		}
-	}
-	firmwareimage.Seal(img)
-	if !firmwareimage.Valid(img, nil) {
-		return nil, errors.New("invalid firmware image")
 	}
 	return img, nil
 }

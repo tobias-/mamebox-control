@@ -220,7 +220,7 @@ func TestReleaseCard(t *testing.T) {
 	c := newSD()
 	c.sectors = make(map[uint32]*sector)
 	c.image = image
-	p := bootPanel("mamebox=probe", c)
+	p, initial := bootTest(t, c)
 	if p.storageError != "" || c.sectors[0] == nil || c.sectors[0][466] != lfsType {
 		t.Fatalf("image not provisioned: %q", p.storageError)
 	}
@@ -228,19 +228,21 @@ func TestReleaseCard(t *testing.T) {
 		t.Fatal(reason)
 	}
 	c.writes = nil
-	if p = bootPanel("mamebox=probe", c); p.w.pins != testMap || len(c.writes) != 0 {
+	if p, _ = bootTest(t, c); p.w.pins != testMap || len(c.writes) != 0 {
 		t.Fatalf("reboot: %q, pins %v, writes %v", p.storageError, p.w.pins, c.writes)
 	}
 
 	// Exercise all three FAT reservations in the actual release layout.
-	// Only the sparse overlay changes. The packaged slots stay blank.
+	// Only the sparse overlay changes. The packaged A stays intact and B and C stay blank.
 	kernel, err := os.ReadFile(os.Getenv("MAMEBOX_TEST_KERNEL"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.allowBoot = true
-	p, _ = bootTest(t, c)
-	for id := slotA; id <= slotC; id++ {
+	if !bytes.Equal(initial, kernel) || p.boot.active != slotA || p.boot.previous != noSlot {
+		t.Fatal("invalid initial firmware")
+	}
+	for _, id := range []slot{slotB, slotC, slotA} {
 		if msg := stage(t, &p.boot, kernel); p.boot.next != id {
 			t.Fatalf("install %s: %s", id.name(), msg)
 		}

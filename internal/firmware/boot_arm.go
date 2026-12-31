@@ -27,19 +27,20 @@ func reboot() {
 
 func chainload(src *byte, size uint32)
 
-func (p *panel) selectFirmware() {
-	v, ok := p.settings.(*volume)
-	if !ok {
-		return
+// Boot is the entry point of loader.bin. It can only dispatch a slot.
+func Boot() {
+	initLED()
+	var sd sdCard
+	if !sd.init() {
+		fault(6)
 	}
-	img := p.boot.choose(v, read32(firmwareimage.Load+firmwareimage.Handoff))
-	if img != nil {
-		if le.Uint32(img[firmwareimage.Handoff:])&trialFlag != 0 {
-			armReset(15 << 16)
-		}
-		chainload(&img[0], uint32(len(img)))
+	img := bootImage(&sd)
+	if img == nil {
+		fault(6)
 	}
-	if p.boot.trial {
+	if le.Uint32(img[firmwareimage.Handoff:])&watchdogFlag != 0 {
 		armReset(15 << 16)
 	}
+	chainload(&img[0], uint32(len(img)))
+	fault(6)
 }
