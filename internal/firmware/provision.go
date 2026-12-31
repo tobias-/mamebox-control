@@ -101,7 +101,7 @@ func (v *volume) provision() string {
 			if !v.card.read(lba, slot) {
 				return "Cannot read the FAT32 settings file."
 			}
-			if _, _, ok := decodeSlot(slot); ok {
+			if _, ok := decodeSlot(slot); ok {
 				valid = true
 			} else {
 				*slot = sector{}

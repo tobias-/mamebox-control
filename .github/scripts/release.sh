@@ -18,6 +18,7 @@ cp build/boot/{kernel.img,config.txt,cmdline.txt,MAMEBOX.CFG} setup.html README.
 cp "$(go env GOROOT)/LICENSE" "$work/card/LICENSE-Go.txt"
 cp "$(go list -m -f '{{.Dir}}' github.com/usbarmory/tamago)/LICENSE" "$work/card/LICENSE-TamaGo.txt"
 cp "$(go list -m -f '{{.Dir}}' github.com/soypat/lfs)/LICENSE" "$work/card/LICENSE-LittleFS.txt"
+cp "$(go list -m -f '{{.Dir}}' google.golang.org/protobuf)/LICENSE" "$work/card/LICENSE-Protobuf.txt"
 printf '%s %s (%s)\n' "$name" "$version" "$revision" > "$work/card/version.txt"
 commit=5ae53961ff9a22870b45df22d8461469aedc939f
 for file in LICENCE.broadcom bootcode.bin fixup.dat start.elf; do

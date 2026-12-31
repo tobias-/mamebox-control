@@ -1,6 +1,7 @@
 package firmware
 
 import (
+	"bytes"
 	"os"
 	"testing"
 )
@@ -100,6 +101,7 @@ func TestLittleFSMigration(t *testing.T) {
 	if reason := saveMap(fatMap{c.testCard, [2]uint32{firstSlot, nextSlot}}, testMap); reason != "" {
 		t.Fatal(reason)
 	}
+	future := addFutureSetting(c.sectors[nextSlot])
 	c.sectors[firstSlot][0] = 0 // The newest generation is still intact.
 	c.writes = nil
 	p := bootPanel("mamebox=probe", c)
@@ -115,6 +117,9 @@ func TestLittleFSMigration(t *testing.T) {
 	var f mapFile
 	if p.storageError != "" || f.load(p.settings) != "" || f.version != 2 || f.pins != second {
 		t.Fatalf("reboot used stale FAT settings: %q, %+v", p.storageError, f)
+	}
+	if !bytes.Equal(f.config.ProtoReflect().GetUnknown(), future) {
+		t.Fatal("lost unknown field during FAT import or LittleFS save")
 	}
 }
 

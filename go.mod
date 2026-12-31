@@ -8,6 +8,7 @@ require (
 	github.com/rs/zerolog v1.35.1
 	github.com/soypat/lfs v0.2.2
 	github.com/usbarmory/tamago v1.27.5
+	google.golang.org/protobuf v1.36.12
 )
 
 require (

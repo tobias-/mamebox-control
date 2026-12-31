@@ -3,6 +3,9 @@ package firmware
 import (
 	"encoding/binary"
 	"hash/crc32"
+
+	"github.com/tobias-/mamebox-control/internal/configpb"
+	"google.golang.org/protobuf/proto"
 )
 
 // Each generation fits in one sector on both LittleFS and legacy FAT cards.
@@ -52,9 +55,13 @@ type mapFile struct {
 	current int
 	version uint64
 	pins    pinMap
+	config  *configpb.Settings
 }
 
 var le = binary.LittleEndian
+
+// Each sector contains magic, generation, payload length, Settings and CRC32.
+const settingsCapacity = 508 - 18
 
 func (f *mapFile) load(file mapStore) string {
 	*f = mapFile{current: -1}
@@ -63,12 +70,10 @@ func (f *mapFile) load(file mapStore) string {
 		if !file.readSlot(i, &data) {
 			return "SD read failed."
 		}
-		version, pins, valid := decodeSlot(&data)
-		if !valid {
-			continue
-		}
-		if f.current < 0 || version > f.version {
-			f.current, f.version, f.pins = i, version, pins
+		candidate, ok := decodeSlot(&data)
+		if ok && (f.current < 0 || candidate.version > f.version) {
+			candidate.current = i
+			*f = candidate
 		}
 	}
 	if f.current < 0 {
@@ -77,18 +82,26 @@ func (f *mapFile) load(file mapStore) string {
 	return ""
 }
 
-func decodeSlot(data *sector) (uint64, pinMap, bool) {
+// First-boot import and normal loads accept exactly the same generations.
+func decodeSlot(data *sector) (mapFile, bool) {
 	if string(data[:8]) != mapMagic {
-		return 0, pinMap{}, false
+		return mapFile{}, false
 	}
-	version := le.Uint64(data[8:16])
-	if version == 0 {
+	f := mapFile{version: le.Uint64(data[8:16]), config: new(configpb.Settings)}
+	if f.version == 0 {
 		var empty sector
 		copy(empty[:], mapMagic)
-		return 0, pinMap{}, *data == empty
+		return f, *data == empty
 	}
-	pins := pinMap(data[16:32])
-	return version, pins, le.Uint32(data[508:]) == crc32.ChecksumIEEE(data[:508]) && pins.mask() != 0
+	n := int(le.Uint16(data[16:18]))
+	if n == 0 || n > settingsCapacity || le.Uint32(data[508:]) != crc32.ChecksumIEEE(data[:508]) {
+		return mapFile{}, false
+	}
+	if err := proto.Unmarshal(data[18:18+n], f.config); err != nil || len(f.config.Pins) != len(f.pins) {
+		return mapFile{}, false
+	}
+	f.pins = pinMap(f.config.Pins)
+	return f, f.pins.mask() != 0
 }
 
 func saveMap(file mapStore, pins pinMap) string {
@@ -102,6 +115,12 @@ func saveMap(file mapStore, pins pinMap) string {
 	if f.version == ^uint64(0) {
 		return "Mapping generation exhausted."
 	}
+	// Update the decoded message so fields added by newer firmware survive.
+	f.config.Pins = pins[:]
+	payload, err := proto.Marshal(f.config)
+	if err != nil || len(payload) > settingsCapacity {
+		return "Cannot encode settings in one MAMEBOX.CFG sector."
+	}
 	var data, check sector
 	slot := 1 - f.current
 	// Do not overwrite an unexpected sector even if the other copy is valid.
@@ -110,7 +129,8 @@ func saveMap(file mapStore, pins pinMap) string {
 	}
 	copy(data[:], mapMagic)
 	le.PutUint64(data[8:], f.version+1)
-	copy(data[16:], pins[:])
+	le.PutUint16(data[16:18], uint16(len(payload)))
+	copy(data[18:508], payload)
 	le.PutUint32(data[508:], crc32.ChecksumIEEE(data[:508]))
 	if !file.writeSlot(slot, &data) || !file.readSlot(slot, &check) || check != data {
 		return "SD write or verification failed."
