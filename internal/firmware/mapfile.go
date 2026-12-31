@@ -3,6 +3,9 @@ package firmware
 import (
 	"encoding/binary"
 	"hash/crc32"
+
+	"github.com/tobias-/mamebox-control/internal/configpb"
+	"google.golang.org/protobuf/proto"
 )
 
 // The release includes two preallocated sectors. We never allocate clusters,
@@ -48,9 +51,13 @@ type mapFile struct {
 	current int
 	version uint64
 	pins    pinMap
+	config  *configpb.Settings
 }
 
 var le = binary.LittleEndian
+
+// Each sector contains magic, generation, payload length, Settings and CRC32.
+const settingsCapacity = 508 - 18
 
 func (f *mapFile) load(card blockDevice) string {
 	slots, ok := locateMap(card)
@@ -67,18 +74,29 @@ func (f *mapFile) load(card blockDevice) string {
 			continue
 		}
 		version := le.Uint64(data[8:16])
-		pins := pinMap(data[16:32])
+		var pins pinMap
+		cfg := new(configpb.Settings)
 		if version == 0 {
 			var empty sector
 			copy(empty[:], mapMagic)
 			if data != empty {
 				continue
 			}
-		} else if le.Uint32(data[508:]) != crc32.ChecksumIEEE(data[:508]) || pins.mask() == 0 {
-			continue
+		} else {
+			n := int(le.Uint16(data[16:18]))
+			if n == 0 || n > settingsCapacity || le.Uint32(data[508:]) != crc32.ChecksumIEEE(data[:508]) {
+				continue
+			}
+			if err := proto.Unmarshal(data[18:18+n], cfg); err != nil || len(cfg.Pins) != len(pins) {
+				continue
+			}
+			pins = pinMap(cfg.Pins)
+			if pins.mask() == 0 {
+				continue
+			}
 		}
 		if f.current < 0 || version > f.version {
-			f.current, f.version, f.pins = i, version, pins
+			f.current, f.version, f.pins, f.config = i, version, pins, cfg
 		}
 	}
 	if f.current < 0 {
@@ -98,6 +116,12 @@ func saveMap(card blockDevice, pins pinMap) string {
 	if f.version == ^uint64(0) {
 		return "Mapping generation exhausted."
 	}
+	// Update the decoded message so fields added by newer firmware survive.
+	f.config.Pins = pins[:]
+	payload, err := proto.Marshal(f.config)
+	if err != nil || len(payload) > settingsCapacity {
+		return "Cannot encode settings in one MAMEBOX.CFG sector."
+	}
 	var data, check sector
 	lba := f.slots[1-f.current]
 	// Do not overwrite an unexpected sector even if the other copy is valid.
@@ -106,7 +130,8 @@ func saveMap(card blockDevice, pins pinMap) string {
 	}
 	copy(data[:], mapMagic)
 	le.PutUint64(data[8:], f.version+1)
-	copy(data[16:], pins[:])
+	le.PutUint16(data[16:18], uint16(len(payload)))
+	copy(data[18:508], payload)
 	le.PutUint32(data[508:], crc32.ChecksumIEEE(data[:508]))
 	if !card.write(lba, &data) || !card.read(lba, &check) || check != data {
 		return "SD write or verification failed."

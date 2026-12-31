@@ -7,6 +7,7 @@ toolchain go1.27.5
 require (
 	github.com/rs/zerolog v1.35.1
 	github.com/usbarmory/tamago v1.27.5
+	google.golang.org/protobuf v1.36.12
 )
 
 require (

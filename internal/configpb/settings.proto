@@ -1,0 +1,10 @@
+syntax = "proto3";
+
+package mamebox;
+option go_package = "github.com/tobias-/mamebox-control/internal/configpb";
+
+// Shared across firmware slots. Never reuse retired field numbers.
+message Settings {
+  // 16 GPIO numbers in pinMap order, including optional button placeholders.
+  bytes pins = 1;
+}
