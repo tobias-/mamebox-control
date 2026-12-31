@@ -73,6 +73,10 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Install SD image tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends dosfstools fdisk mtools
       - name: Build and verify release archives
         run: |
           version=dev

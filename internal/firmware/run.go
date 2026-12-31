@@ -31,7 +31,7 @@ func Run() {
 	}
 	for {
 		now := micros()
-		p.scan(&usb, card, now)
+		p.scan(&usb, now)
 		usb.poll(now)
 	}
 }

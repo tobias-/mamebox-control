@@ -7,7 +7,7 @@ A bare-metal USB keyboard for an original Raspberry Pi Zero v1.3 (BCM2835, ARMv6
 ## First boot and wiring test
 
 1. **Check the daughterboard with power disconnected.** Check that the black wire at physical pin 6 is the common ground and each normally open switch connects its signal to that ground when pressed. A continuity meter can check this with the board disconnected. Look for controller chips or a scanned matrix before using this direct switch configuration. Never connect 5 V to a GPIO. See the [Pi Zero v1.3 schematic](https://datasheets.raspberrypi.com/rpizero/raspberry-pi-zero-reduced-schematics.pdf) and [GPIO reference](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#gpio).
-2. Unzip the Pi Zero release on your computer. Copy its contents to the root of an empty FAT32 microSD card with an MBR partition table. Keep the unpacked copy on the computer. The card should contain `bootcode.bin`, `start.elf`, `fixup.dat`, `config.txt`, `cmdline.txt`, `MAMEBOX.CFG` and `kernel.img` together at the top level. Safely eject it.
+2. For a new card, download the Pi Zero `*.img.gz` release, decompress it and write the `.img` to the **whole microSD card** with a disk imaging tool. **This replaces the partition table and any existing installation.** Leave the 64 MiB FAT32 volume at its original size. Safely eject the card. For an upgrade, see [SD card settings](#sd-card-settings).
 3. For an initial USB check, you can leave the daughterboard off. With the card installed, connect a normal data-capable micro-USB cable to the [port marked USB closest to HDMI](https://pip-assets.raspberrypi.com/categories/685-app-notes-guides-whitepapers/documents/RP-009276-WP-1-Using%20OTG%20mode%20on%20Raspberry%20Pi%20SBCs.pdf). Leave PWR IN empty. The host should see the **MAMEbox** keyboard and a USB serial port on the same cable. A steady green ACT light means the host selected the USB configuration.
 4. Unplug the Pi before fitting the verified daughterboard. Reconnect it with the joysticks centered and all buttons released. Open the **USB serial port** in a terminal that asserts DTR. On Linux with [pySerial](https://pyserial.readthedocs.io/en/latest/tools.html), use the command below, replacing the device name if needed.
 
@@ -22,11 +22,20 @@ Use `undo` to repeat the previous assignment, `cancel` to discard the candidate,
 
 ### SD card settings
 
-The release includes **`MAMEBOX.CFG`**, a preallocated 1,024-byte file. When upgrading an earlier installation, add this file if missing and replace `kernel.img`. **Keep an existing MAMEBOX.CFG when updating.** The Pi stores two generations with CRCs. It writes one sector in the older slot, reads it back and checks the contents before applying the controls. It never rewrites the FAT, directory entries or `cmdline.txt`.
+Use an SD v2 or newer card with 512-byte sectors and at least 321 MiB of space. The 65 MiB image contains a standard MBR, a 1 MiB gap and one 64 MiB FAT32 boot partition. On first boot the Pi creates a 256 MiB [LittleFS](https://github.com/soypat/lfs) volume immediately after FAT32. Any remaining space stays unallocated.
 
-Use an SD v2 or newer card with a single FAT32 boot volume, 512-byte sectors and a standard MBR FAT32 partition (type 0x0B or 0x0C). A FAT32 volume starting at sector zero also works. The firmware uses the Pi's [BCM2835 EMMC controller](https://datasheets.raspberrypi.com/bcm2835/bcm2835-peripherals.pdf) on the onboard SD pins. Keep the settings file in the root directory. Setup reports unavailable storage before requesting any inputs.
+| Partition | Sectors in the release layout | Contents |
+| --- | --- | --- |
+| 1 · FAT32 (0x0C) | 2,048–133,119 | Pi boot files, `kernel.img` and `cmdline.txt` |
+| 2 · LittleFS (0xDA) | 133,120–657,407 | `MAMEBOX.CFG` with two generations of control mappings |
 
-The newest valid saved mapping overrides the pin assignments in `cmdline.txt`. Debounce and logging options still come from that file. With no saved mapping the Pi uses `cmdline.txt`, initially `mamebox=probe`. To reset, back up `MAMEBOX.CFG` and replace it with a blank copy from the ZIP while the Pi is off.
+**Keep power connected until USB comes up on first boot.** The firmware checks the FAT32 structure and reads the last sector of the proposed volume before formatting. It mounts the new filesystem, initializes the settings file, remounts it and verifies the contents before writing and checking the second MBR entry. A failed format can retry on reboot. Power loss during the MBR write itself can still damage the partition table.
+
+The same process runs on a manually prepared card with exactly one 64 MiB FAT32 partition in the first MBR slot (type 0x0B or 0x0C). Leave at least 256 MiB of free space **outside** that partition. The firmware will format that region even if it still contains old data. You can copy the ZIP contents to FAT32 and include your previous `MAMEBOX.CFG` before first boot to import a saved mapping. Subsequent saves go to LittleFS. If your computer offers to format the second partition, decline.
+
+**Updating an existing card.** Replace only `kernel.img` from the ZIP. Keep both partitions intact. On a card with a larger FAT32 boot partition, including one that fills the card, the firmware continues using the preallocated 1,024-byte `MAMEBOX.CFG` on FAT32. Keep that file when updating. To switch such a card to LittleFS, copy its settings to your computer, flash the new image and restore the file to FAT32 before first boot.
+
+The firmware never shrinks FAT32 or reformats an existing partition. If LittleFS fails to mount, setup reports a storage error and the Pi uses `cmdline.txt`. A valid saved mapping overrides the pin assignments in that file. Debounce and logging options still come from it. Both layouts use the onboard [BCM2835 EMMC controller](https://datasheets.raspberrypi.com/bcm2835/bcm2835-peripherals.pdf) only at startup and when saving through the setup wizard.
 
 ### Optional offline browser setup
 
@@ -130,7 +139,12 @@ make release
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 
-`make build` produces the linked ELF and boot image under build/. `make release` also needs Bash, curl, zip, unzip and sha256sum. It packages the firmware with [pinned Raspberry Pi boot files](https://github.com/raspberrypi/firmware/tree/5ae53961ff9a22870b45df22d8461469aedc939f/boot), verified by SHA-256, in `dist/mamebox-control_dev_pizero.zip`. Use the complete ZIP for a new card. For updates keep your settings files and replace `kernel.img`. Add the blank `MAMEBOX.CFG` only if missing.
+`make build` produces the linked ELF and firmware under `build/`. For `make release` on Linux, install Bash, curl, zip, unzip, gzip, sha256sum, sfdisk, dosfstools and mtools. On Debian or Ubuntu, `sudo apt install fdisk dosfstools mtools` adds the SD image tools. Packaging checks the [pinned Raspberry Pi boot files](https://github.com/raspberrypi/firmware/tree/5ae53961ff9a22870b45df22d8461469aedc939f/boot) by SHA-256, checks the FAT volume and tests the image on a simulated card through first boot, save and reboot.
+
+- `dist/mamebox-control_dev_pizero.img.gz` contains the flashable image for a new card.
+- `dist/mamebox-control_dev_pizero.zip` contains individual boot files, a blank legacy settings file and the offline setup page.
+
+### Source layout and tests
 
 - `cmd/mamebox` enters the firmware. `cmd/mkimage` flattens ELF load segments, clears BSS and adds a jump at 0x8000. Runtime vectors start at 0x100000 and text at 0x110000.
 - `internal/firmware` contains the Go board hooks, [VideoCore mailbox](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface), GPIO and USB drivers. The ARM image polls hardware registers directly. Host tests use a register model to exercise USB control, interrupt and bulk transfers.
