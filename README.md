@@ -7,7 +7,7 @@ A bare-metal USB keyboard for an original Raspberry Pi Zero v1.3 (BCM2835, ARMv6
 ## First boot and wiring test
 
 1. **Check the daughterboard with power disconnected.** Check that the black wire at physical pin 6 is the common ground and each normally open switch connects its signal to that ground when pressed. A continuity meter can check this with the board disconnected. Look for controller chips or a scanned matrix before using this direct switch configuration. Never connect 5 V to a GPIO. See the [Pi Zero v1.3 schematic](https://datasheets.raspberrypi.com/rpizero/raspberry-pi-zero-reduced-schematics.pdf) and [GPIO reference](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#gpio).
-2. Unzip the Pi Zero release on your computer. Copy its contents to the root of an empty FAT32 microSD card with an MBR partition table. Keep the unpacked copy on the computer. The card should contain `bootcode.bin`, `start.elf`, `fixup.dat`, `config.txt`, `cmdline.txt`, `MAMEBOX.CFG` and `kernel.img` together at the top level. Safely eject it.
+2. For automatic LittleFS provisioning, follow [Flash a new card](#flash-a-new-card). For a legacy FAT-only installation, unzip the Pi Zero release on your computer. Copy its contents to the root of an empty FAT32 microSD card with an MBR partition table. Keep the unpacked copy on the computer. The card should contain `bootcode.bin`, `start.elf`, `fixup.dat`, `config.txt`, `cmdline.txt`, `MAMEBOX.CFG` and `kernel.img` together at the top level. Safely eject it.
 3. For an initial USB check, you can leave the daughterboard off. With the card installed, connect a normal data-capable micro-USB cable to the [port marked USB closest to HDMI](https://pip-assets.raspberrypi.com/categories/685-app-notes-guides-whitepapers/documents/RP-009276-WP-1-Using%20OTG%20mode%20on%20Raspberry%20Pi%20SBCs.pdf). Leave PWR IN empty. The host should see the **MAMEbox** keyboard and a USB serial port on the same cable. A steady green ACT light means the host selected the USB configuration.
 4. Unplug the Pi before fitting the verified daughterboard. Reconnect it with the joysticks centered and all buttons released. Open the **USB serial port** in a terminal that asserts DTR. On Linux with [pySerial](https://pyserial.readthedocs.io/en/latest/tools.html), use the command below, replacing the device name if needed.
 
@@ -20,7 +20,25 @@ A bare-metal USB keyboard for an original Raspberry Pi Zero v1.3 (BCM2835, ARMv6
 
 Use `undo` to repeat the previous assignment, `cancel` to discard the candidate, or `help` for a reminder. A serial disconnect or two minutes of inactivity before saving cancels setup. A duplicate switch or diagonal requires release and a retry. The wizard waits for 15 ms of stable press and release. A failed write leaves the live mapping unchanged and lets you retry or cancel.
 
-### SD card settings
+### Flash a new card
+
+From a Linux checkout with the [development tools](#development) installed, identify the whole SD card and unmount all of its partitions. Replace /dev/sdX below with the whole device, for example /dev/mmcblk0.
+
+```sh
+sudo apt install dosfstools mtools util-linux
+lsblk -o NAME,MODEL,SIZE,TYPE,MOUNTPOINTS
+make flash DEVICE=/dev/sdX
+```
+
+Run Make as your normal user. The command builds the release, shows the selected disk, asks you to type the device path, then uses sudo to write and compare the boot image. **This replaces the partition table and discards existing settings.** It does not securely erase old data. For an update, replace only kernel.img on FAT and preserve the MBR and second partition.
+
+Run `make sd-image` to create build/mamebox.img without writing a device. The image occupies 65 MiB including the 1 MiB gap. Use a card of at least 321 MiB with 512-byte logical sectors. Write the image to the whole card without expanding FAT. Copying files alone leaves out the provisioning marker.
+
+On first boot the Pi checks the marker, the 64 MiB FAT32 partition and the available address range. It formats 256 MiB directly after FAT, creates MAMEBOX.CFG on LittleFS and records partition two in the MBR. All later space stays unallocated. Keep power connected until USB comes up. A power cut during the MBR write could require partition table recovery.
+
+On subsequent boots a failed mount disables saving and logs a warning. The firmware keeps the volume intact and uses cmdline.txt defaults. The serial setup procedure is the same on both layouts. The two saved generations live in LittleFS on provisioned cards. Do not follow the FAT file reset procedure on these cards.
+
+### Legacy FAT-only SD card settings
 
 The release includes **`MAMEBOX.CFG`**, a preallocated 1,024-byte file. When upgrading an earlier installation, add this file if missing and replace `kernel.img`. **Keep an existing MAMEBOX.CFG when updating.** The Pi stores two generations with CRCs. It writes one sector in the older slot, reads it back and checks the contents before applying the controls. It never rewrites the FAT, directory entries or `cmdline.txt`.
 

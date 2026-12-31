@@ -1,6 +1,9 @@
 package firmware
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 type sparseSD struct {
 	blocks map[uint32]sector
@@ -79,5 +82,28 @@ func TestProvisionGuards(t *testing.T) {
 	v := volume{card: s}
 	if _, err := v.WriteBlocks(make([]byte, 1024), dataCount-1); err == nil || s.writes != 0 {
 		t.Fatal("partial write across partition boundary")
+	}
+}
+
+func TestBootImage(t *testing.T) {
+	f, err := os.Open("../../build/mamebox.img")
+	if os.IsNotExist(err) {
+		t.Skip("run make sd-image to test the packaged boot image")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	s := &sparseSD{blocks: make(map[uint32]sector)}
+	for _, lba := range []uint32{0, bootStart} {
+		var b sector
+		if _, err := f.ReadAt(b[:], int64(lba)*pageBytes); err != nil {
+			t.Fatal(err)
+		}
+		s.blocks[lba] = b
+	}
+	card, reason := prepareCard(s)
+	if _, ok := card.(*volume); !ok || reason != "" {
+		t.Fatalf("image not provisioned: %q", reason)
 	}
 }

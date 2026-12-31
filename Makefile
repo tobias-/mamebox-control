@@ -43,3 +43,11 @@ tools:
 
 release: build
 	bash .github/scripts/release.sh "$(BINARY)" "$(VERSION)" "$(or $(REVISION),unknown)"
+
+.PHONY: sd-image flash
+sd-image: release
+	bash .github/scripts/sd-image.sh "dist/$(BINARY)_$(VERSION)_pizero.zip" build/mamebox.img
+
+export DEVICE
+flash: sd-image
+	bash .github/scripts/flash.sh build/mamebox.img "$$DEVICE"

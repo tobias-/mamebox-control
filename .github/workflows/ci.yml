@@ -84,6 +84,14 @@ jobs:
           actual=$(unzip -p "dist/${name}_${version}_pizero.zip" version.txt)
           echo "$actual"
           test "$actual" = "$name $version (${GITHUB_SHA:0:7})"
+      - name: Verify the Pi boot image
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y dosfstools mtools
+          bash .github/scripts/sd-image.sh dist/*_pizero.zip build/mamebox.img
+          mcopy -i build/mamebox.img@@1048576 ::/kernel.img build/readback.img
+          cmp build/boot/kernel.img build/readback.img
+          go test -count=1 -run TestBootImage ./internal/firmware
       - uses: actions/upload-artifact@v7
         if: github.ref_type == 'tag'
         with:
