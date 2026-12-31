@@ -66,6 +66,15 @@ func (d *controller) request(t *testing.T, s setup) []byte {
 	return data
 }
 
+func TestUSBStartupWithBusyAHB(t *testing.T) {
+	// USB boot may leave AHB busy. The simulated reset makes it idle.
+	registers = map[uint32]uint32{resetCtl: 0, usbConfig: 1 << 29, devCtl: softDisconnect}
+	var d controller
+	if !d.init() || read32(usbConfig)&(3<<29) != 1<<30 || read32(devCtl)&softDisconnect != 0 {
+		t.Fatal("failed to reset and reconnect in peripheral mode")
+	}
+}
+
 func TestEnumerationAndRollover(t *testing.T) {
 	registers = map[uint32]uint32{resetCtl: 1 << 31}
 	var d controller

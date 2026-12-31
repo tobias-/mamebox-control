@@ -6,32 +6,35 @@ package firmware
 // Use the matching VideoCore L2 alias for the original BCM2835.
 const (
 	message = 0x20000
-	mbox    = 0x2000b880
+	// Keep USB power separate from command line and SD transactions so a
+	// delayed response cannot be mistaken for USB power confirmation.
+	usbMessage = 0x34000
+	mbox       = 0x2000b880
 )
 
 // Single property tag on mailbox channel 8. Payload starts at word five.
-func property(tag, size uint32) (uint32, bool) {
+func property(message, tag, size uint32) (uint32, bool) {
 	write32(message, 24+size)
 	write32(message+4, 0)
 	write32(message+8, tag)
 	write32(message+12, size)
 	write32(message+16, 0)
 	write32(message+20+size, 0)
-	const token = busAlias | message | 8
+	token := busAlias | message | 8
 	start := micros()
 	for read32(mbox+0x38)&(1<<31) != 0 {
-		if micros()-start > 500000 {
+		if micros()-start > 1000000 {
 			log.Error().Uint32("tag", tag).Msg("Mailbox write timed out")
 			return 0, false
 		}
 	}
 	write32(mbox+0x20, token)
 	for {
-		if micros()-start > 500000 {
+		if micros()-start > 1000000 {
 			log.Error().Uint32("tag", tag).Msg("Mailbox response timed out")
 			return 0, false
 		}
-		if read32(mbox+0x18)&(1<<30) == 0 && read32(mbox) == token {
+		if read32(mbox+0x18)&(1<<30) == 0 && read32(mbox)&0x3fffffff == message|8 {
 			break
 		}
 	}
@@ -47,15 +50,15 @@ func property(tag, size uint32) (uint32, bool) {
 }
 
 func usbPower() bool {
-	write32(message+20, 3) // USB
-	write32(message+24, 3) // on, wait for power
-	n, ok := property(0x28001, 8)
-	return ok && n == 8 && read32(message+24)&3 == 1
+	write32(usbMessage+20, 3) // USB
+	write32(usbMessage+24, 3) // on, wait for power
+	n, ok := property(usbMessage, 0x28001, 8)
+	return ok && n == 8 && read32(usbMessage+20) == 3 && read32(usbMessage+24)&3 == 1
 }
 
 func commandLine() string {
 	const size = 2048
-	n, ok := property(0x50001, size)
+	n, ok := property(message, 0x50001, size)
 	if !ok {
 		return ""
 	}

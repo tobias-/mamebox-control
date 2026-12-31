@@ -85,19 +85,30 @@ func flush(cmd uint32) bool {
 
 func (d *controller) init() bool {
 	log.Debug().Msg("Resetting DWC2 controller")
+	// USB boot can leave the PHY active and a transfer in progress.
+	// Disconnect before resetting the core, then check AHB idle after reset.
+	write32(core+0xe00, 0)
+	waitUS(1000)
+	write32(devCtl, softDisconnect)
+	waitUS(50000)
 	write32(ahbConfig, 0)
-	if !waitReg(resetCtl, 1<<31, 1<<31) {
-		return false
-	}
+	write32(core+0x18, 0)
+	// Force peripheral mode, 8-bit UTMI+ PHY, turnaround 9 clocks.
+	// Allow the mode switch to settle on both sides of the reset.
+	const phyMask = 1<<29 | 15<<10 | 3<<8 | 1<<6 | 3<<3
+	cfg := read32(usbConfig)&^phyMask | 1<<30 | 9<<10
+	write32(usbConfig, cfg)
+	waitUS(120000)
 	write32(resetCtl, 1)
 	if !waitReg(resetCtl, 1, 0) {
 		return false
 	}
-	waitUS(100000) // allow the BCM2835 PHY to settle after reset
-	// Force peripheral mode, 8-bit UTMI+ PHY, turnaround 9 clocks.
-	const phyMask = 1<<29 | 15<<10 | 3<<8 | 1<<6 | 3<<3
-	write32(usbConfig, read32(usbConfig)&^phyMask|1<<30|9<<10)
-	waitUS(25000)
+	waitUS(1000)
+	if !waitReg(resetCtl, 1<<31, 1<<31) {
+		return false
+	}
+	write32(usbConfig, cfg)
+	waitUS(120000)
 	if !waitReg(interrupts, 1, 0) {
 		return false
 	}

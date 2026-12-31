@@ -83,7 +83,7 @@ func (c *sdCard) init() bool {
 	// dedicated SD contacts to ALT3. GPIO47 is the adjacent ACT LED.
 	write32(message+20, 0)
 	write32(message+24, 3)
-	if n, ok := property(0x28001, 8); !ok || n != 8 || read32(message+24)&3 != 1 {
+	if n, ok := property(message, 0x28001, 8); !ok || n != 8 || read32(message+24)&3 != 1 {
 		return false
 	}
 	write32(gpio+0x10, read32(gpio+0x10)|0x3f<<24)
