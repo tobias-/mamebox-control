@@ -148,7 +148,7 @@ func (z *wizard) sample(raw, now uint32) string {
 	return ""
 }
 
-const setupHelp = "Type setup for two buttons per player, or setup 3 for three. During setup use undo, cancel or save.\r\nFirmware: version, upload, rollback, cancel, reboot.\r\n"
+const setupHelp = "Type setup for two buttons per player, or setup 3 for three. During setup use undo, cancel or save.\r\nFirmware: version, history, upload, rollback, cancel, reboot.\r\n"
 
 func (p *panel) finish(s *serialPort, msg string) {
 	s.interactive = false
@@ -238,7 +238,13 @@ func (p *panel) serviceIO(d *controller, now uint32) {
 
 func (p *panel) scan(d *controller, now uint32) uint32 {
 	if p.boot.confirming() && p.boot.vol != nil {
+		trial := p.boot.trial
 		p.boot.confirm(now, d.hidOK && d.configuration == 1 && !d.halted && !d.serial.failed && p.storageError == "")
+		if trial && !p.boot.trial {
+			if rows, ok := p.boot.historyRows(); ok {
+				p.boot.saveHistory(rows)
+			}
+		}
 	}
 	if p.setup.mask == 0 && (d.serial.z != nil || p.transfer != nil || d.serial.cmd != 0 || p.boot.restarting || d.serial.draining) {
 		p.updates(&d.serial, now)

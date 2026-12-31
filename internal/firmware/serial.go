@@ -316,7 +316,7 @@ func (d *controller) serviceSerial(now uint32) {
 	}
 	if s.size == 0 && s.reply != "" {
 		s.size = copy(s.line[:], s.reply)
-		s.sendingReply, s.reply = true, ""
+		s.sendingReply, s.reply = true, s.reply[s.size:]
 	}
 	if s.size == 0 {
 		if quiet || s.interactive || s.cmd != 0 || d.logs == nil || d.logs.count == 0 {

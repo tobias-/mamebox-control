@@ -1,0 +1,23 @@
+MAMEbox Control - LittleFS on Linux
+
+The first boot creates partition 2. Wait for USB startup, then disconnect
+the Pi before moving the card to Linux. The original download only contains
+the boot partition. Never format partition 2 when prompted.
+
+Released SD image layout after first boot
+  Start sector 133120 (68157440 bytes from the start of the card)
+  Length 524288 sectors (268435456 bytes, 256 MiB)
+  LittleFS block size 4096 bytes, block count 65536
+  Read and program units 512 bytes
+
+Use https://github.com/littlefs-project/littlefs-fuse (executable lfs).
+Check lsblk and replace /dev/sdX2 with the second partition, for example
+/dev/mmcblk0p2. The partition device already accounts for the offset.
+On custom cards the start sector can differ. Use the actual partition.
+
+  sudo mkdir -p /mnt/mamebox
+  sudo lfs --block_size=4096 --block_count=65536 --read_size=512 --prog_size=512 -o ro /dev/sdX2 /mnt/mamebox
+  sudo ls /mnt/mamebox
+  sudo umount /mnt/mamebox
+
+Do not pass --format. Cache and lookahead can use the tool defaults.
