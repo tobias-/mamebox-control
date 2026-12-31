@@ -26,7 +26,7 @@ func newSession(t *testing.T) *session {
 func (s *session) tick(raw, delta uint32) {
 	clock += delta
 	registers[levels] = header &^ raw
-	s.p.scan(s.d, s.card, clock)
+	s.p.scan(s.d, clock)
 	s.d.poll(clock)
 }
 

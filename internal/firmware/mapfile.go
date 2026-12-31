@@ -8,8 +8,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// The release includes two preallocated sectors. We never allocate clusters,
-// edit a directory, or write cmdline.txt. Each generation fits in one sector.
+// Each generation fits in one sector on both LittleFS and legacy FAT cards.
 const mapMagic = "MAMEBOX1"
 
 type sector [512]byte
@@ -46,8 +45,13 @@ func (m pinMap) wiring(debounce uint32) wiring {
 	return wiring{pins: m, mask: mask, low: mask, debounce: debounce}
 }
 
+// Keep partition addresses out of the settings codec.
+type mapStore interface {
+	readSlot(index int, data *sector) bool
+	writeSlot(index int, data *sector) bool
+}
+
 type mapFile struct {
-	slots   [2]uint32
 	current int
 	version uint64
 	pins    pinMap
@@ -59,58 +63,53 @@ var le = binary.LittleEndian
 // Each sector contains magic, generation, payload length, Settings and CRC32.
 const settingsCapacity = 508 - 18
 
-func (f *mapFile) load(card blockDevice) string {
-	slots, ok := locateMap(card)
-	if !ok {
-		return "Cannot find a safe 1024-byte MAMEBOX.CFG on the FAT32 boot volume."
-	}
-	*f = mapFile{slots: slots, current: -1}
+func (f *mapFile) load(file mapStore) string {
+	*f = mapFile{current: -1}
 	var data sector
-	for i, lba := range slots {
-		if !card.read(lba, &data) {
+	for i := range 2 {
+		if !file.readSlot(i, &data) {
 			return "SD read failed."
 		}
-		if string(data[:8]) != mapMagic {
-			continue
-		}
-		version := le.Uint64(data[8:16])
-		var pins pinMap
-		cfg := new(configpb.Settings)
-		if version == 0 {
-			var empty sector
-			copy(empty[:], mapMagic)
-			if data != empty {
-				continue
-			}
-		} else {
-			n := int(le.Uint16(data[16:18]))
-			if n == 0 || n > settingsCapacity || le.Uint32(data[508:]) != crc32.ChecksumIEEE(data[:508]) {
-				continue
-			}
-			if err := proto.Unmarshal(data[18:18+n], cfg); err != nil || len(cfg.Pins) != len(pins) {
-				continue
-			}
-			pins = pinMap(cfg.Pins)
-			if pins.mask() == 0 {
-				continue
-			}
-		}
-		if f.current < 0 || version > f.version {
-			f.current, f.version, f.pins, f.config = i, version, pins, cfg
+		candidate, ok := decodeSlot(&data)
+		if ok && (f.current < 0 || candidate.version > f.version) {
+			candidate.current = i
+			*f = candidate
 		}
 	}
 	if f.current < 0 {
-		return "MAMEBOX.CFG is invalid. Restore the blank file from the release."
+		return "MAMEBOX.CFG is invalid."
 	}
 	return ""
 }
 
-func saveMap(card blockDevice, pins pinMap) string {
+// First-boot import and normal loads accept exactly the same generations.
+func decodeSlot(data *sector) (mapFile, bool) {
+	if string(data[:8]) != mapMagic {
+		return mapFile{}, false
+	}
+	f := mapFile{version: le.Uint64(data[8:16]), config: new(configpb.Settings)}
+	if f.version == 0 {
+		var empty sector
+		copy(empty[:], mapMagic)
+		return f, *data == empty
+	}
+	n := int(le.Uint16(data[16:18]))
+	if n == 0 || n > settingsCapacity || le.Uint32(data[508:]) != crc32.ChecksumIEEE(data[:508]) {
+		return mapFile{}, false
+	}
+	if err := proto.Unmarshal(data[18:18+n], f.config); err != nil || len(f.config.Pins) != len(f.pins) {
+		return mapFile{}, false
+	}
+	f.pins = pinMap(f.config.Pins)
+	return f, f.pins.mask() != 0
+}
+
+func saveMap(file mapStore, pins pinMap) string {
 	if pins.mask() == 0 {
 		return "Incomplete or invalid mapping."
 	}
 	var f mapFile
-	if reason := f.load(card); reason != "" {
+	if reason := f.load(file); reason != "" {
 		return reason
 	}
 	if f.version == ^uint64(0) {
@@ -123,20 +122,36 @@ func saveMap(card blockDevice, pins pinMap) string {
 		return "Cannot encode settings in one MAMEBOX.CFG sector."
 	}
 	var data, check sector
-	lba := f.slots[1-f.current]
+	slot := 1 - f.current
 	// Do not overwrite an unexpected sector even if the other copy is valid.
-	if !card.read(lba, &check) || string(check[:8]) != mapMagic {
-		return "Missing MAMEBOX.CFG sector signature. Restore the file from the release."
+	if !file.readSlot(slot, &check) || string(check[:8]) != mapMagic {
+		return "Missing MAMEBOX.CFG sector signature."
 	}
 	copy(data[:], mapMagic)
 	le.PutUint64(data[8:], f.version+1)
 	le.PutUint16(data[16:18], uint16(len(payload)))
 	copy(data[18:508], payload)
 	le.PutUint32(data[508:], crc32.ChecksumIEEE(data[:508]))
-	if !card.write(lba, &data) || !card.read(lba, &check) || check != data {
+	if !file.writeSlot(slot, &data) || !file.readSlot(slot, &check) || check != data {
 		return "SD write or verification failed."
 	}
 	return ""
+}
+
+// Legacy cards keep the two sectors preallocated in the boot volume.
+type fatMap struct {
+	card  blockDevice
+	slots [2]uint32
+}
+
+func (f fatMap) readSlot(i int, data *sector) bool {
+	return f.card.read(f.slots[i], data)
+}
+
+func (f fatMap) writeSlot(i int, data *sector) bool {
+	// Refuse to write if the volume layout changed since boot.
+	slots, ok := locateMap(f.card)
+	return ok && slots == f.slots && f.card.write(slots[i], data)
 }
 
 // Only FAT32 with 512-byte sectors is supported. Accept a partitioned card
@@ -166,6 +181,8 @@ func (v *fatVolume) next(c uint32) uint32 {
 	return next
 }
 
+// A zero pair with ok=true means the directory was readable but the
+// optional migration file was absent.
 func locateMap(card blockDevice) ([2]uint32, bool) {
 	var none [2]uint32
 	var b sector
@@ -206,6 +223,9 @@ func locateMap(card blockDevice) ([2]uint32, bool) {
 		return none, false
 	}
 	v := fatVolume{card, base + reserved, base + start, clusters, spc, fatSize, copies}
+	if !v.valid(root) {
+		return none, false
+	}
 	// Bound traversal even on cyclic or corrupted root directories.
 	for scanned := 0; v.valid(root) && scanned < 256; root = v.next(root) {
 		for i := uint32(0); i < spc && scanned < 256; i++ {
@@ -216,7 +236,7 @@ func locateMap(card blockDevice) ([2]uint32, bool) {
 			for off := 0; off < len(b); off += 32 {
 				e := b[off : off+32]
 				if e[0] == 0 {
-					return none, false
+					return none, true
 				}
 				if string(e[:11]) != "MAMEBOX CFG" {
 					continue
@@ -244,5 +264,5 @@ func locateMap(card blockDevice) ([2]uint32, bool) {
 			}
 		}
 	}
-	return none, false
+	return none, root >= 0x0ffffff8
 }

@@ -15,6 +15,7 @@ type panel struct {
 	setup        wizard
 	waitRelease  bool
 	storageError string
+	settings     mapStore
 }
 
 func bootPanel(cmdline string, card blockDevice) panel {
@@ -27,7 +28,10 @@ func bootPanel(cmdline string, card blockDevice) panel {
 	if card == nil {
 		p.storageError = "SD unavailable. Check the card and reboot."
 	} else {
-		p.storageError = f.load(card)
+		p.settings, p.storageError = prepareCard(card)
+		if p.storageError == "" {
+			p.storageError = f.load(p.settings)
+		}
 	}
 	if p.storageError != "" {
 		log.Warn().Msg(p.storageError)
@@ -154,7 +158,7 @@ func (p *panel) finish(s *serialPort, msg string) {
 	}
 }
 
-func (p *panel) configure(d *controller, card blockDevice, now uint32) {
+func (p *panel) configure(d *controller, now uint32) {
 	s, z := &d.serial, &p.setup
 	cmd := s.cmd
 	s.cmd = 0
@@ -198,9 +202,9 @@ func (p *panel) configure(d *controller, card blockDevice, now uint32) {
 				s.reply = "Finish every control first.\r\n" + z.prompt()
 			} else if raw != 0 {
 				s.reply = "Release all switches and type save again.\r\n"
-			} else if card == nil {
+			} else if p.settings == nil {
 				s.reply = "SD unavailable. Type cancel and check the card.\r\n"
-			} else if reason := saveMap(card, z.pins); reason != "" {
+			} else if reason := saveMap(p.settings, z.pins); reason != "" {
 				s.reply = reason + " Mapping not applied. Type save to retry or cancel.\r\n"
 			} else {
 				p.w = z.pins.wiring(p.w.debounce)
@@ -217,9 +221,9 @@ func (p *panel) configure(d *controller, card blockDevice, now uint32) {
 	s.reply = z.sample(raw, now)
 }
 
-func (p *panel) scan(d *controller, card blockDevice, now uint32) {
+func (p *panel) scan(d *controller, now uint32) {
 	if p.setup.mask != 0 || d.serial.cmd != 0 {
-		p.configure(d, card, now)
+		p.configure(d, now)
 		if p.setup.mask != 0 {
 			return
 		}

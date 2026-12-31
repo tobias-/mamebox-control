@@ -80,26 +80,30 @@ func newCard() *testCard {
 
 func TestMapGenerations(t *testing.T) {
 	card := newCard()
+	file, reason := prepareCard(card)
+	if reason != "" {
+		t.Fatal(reason)
+	}
 	var f mapFile
-	if f.load(card) != "" || f.version != 0 {
+	if f.load(file) != "" || f.version != 0 {
 		t.Fatal("blank map")
 	}
-	if reason := saveMap(card, testMap); reason != "" {
+	if reason := saveMap(file, testMap); reason != "" {
 		t.Fatal(reason)
 	}
 	second := testMap
 	second[0], second[1] = second[1], second[0]
-	if reason := saveMap(card, second); reason != "" {
+	if reason := saveMap(file, second); reason != "" {
 		t.Fatal(reason)
 	}
-	if f.load(card) != "" || f.pins != second || f.version != 2 {
+	if f.load(file) != "" || f.pins != second || f.version != 2 {
 		t.Fatal("did not select latest generation")
 	}
 	card.corrupt = true
-	if saveMap(card, testMap) == "" {
+	if saveMap(file, testMap) == "" {
 		t.Fatal("accepted failed readback")
 	}
-	if f.load(card) != "" || f.pins != second || f.version != 2 {
+	if f.load(file) != "" || f.pins != second || f.version != 2 {
 		t.Fatal("no recovery from interrupted write")
 	}
 	if len(card.writes) != 3 || card.writes[0] != nextSlot || card.writes[1] != firstSlot || card.writes[2] != nextSlot {
@@ -128,13 +132,14 @@ func TestRefuseUnsafeWrites(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			card := newCard()
 			damage(card)
-			if saveMap(card, testMap) == "" || len(card.writes) != 0 {
+			file, reason := prepareCard(card)
+			if (reason == "" && saveMap(file, testMap) == "") || len(card.writes) != 0 {
 				t.Fatal("unsafe write")
 			}
 		})
 	}
 	for _, bad := range []pinMap{{}, {14, 14}, {32}, {1}} {
-		if saveMap(newCard(), bad) == "" {
+		if saveMap(nil, bad) == "" {
 			t.Fatal("invalid GPIO map")
 		}
 	}

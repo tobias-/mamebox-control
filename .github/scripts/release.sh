@@ -17,6 +17,8 @@ mkdir "$work/dist" "$work/card"
 cp build/boot/{kernel.img,config.txt,cmdline.txt,MAMEBOX.CFG} setup.html README.md "$work/card/"
 cp "$(go env GOROOT)/LICENSE" "$work/card/LICENSE-Go.txt"
 cp "$(go list -m -f '{{.Dir}}' github.com/usbarmory/tamago)/LICENSE" "$work/card/LICENSE-TamaGo.txt"
+cp "$(go list -m -f '{{.Dir}}' github.com/soypat/lfs)/LICENSE" "$work/card/LICENSE-LittleFS.txt"
+cp "$(go list -m -f '{{.Dir}}' google.golang.org/protobuf)/LICENSE" "$work/card/LICENSE-Protobuf.txt"
 printf '%s %s (%s)\n' "$name" "$version" "$revision" > "$work/card/version.txt"
 commit=5ae53961ff9a22870b45df22d8461469aedc939f
 for file in LICENCE.broadcom bootcode.bin fixup.dat start.elf; do
@@ -32,9 +34,35 @@ c7caece0c3c1e4ed316e24a96bd84baeed1aef31aa8bf99ef49a5d91683266e2  fixup.dat
 1cc19e72afafccb2644e190114b4484b8e6bbec0b9e79e6e0249c9edfacdd3b6  start.elf
 SUMS
     zip -q "../dist/${name}_${version}_pizero.zip" ./*
-    cd ../dist
-    unzip -tq ./*.zip
-    sha256sum ./*.zip > SHA256SUMS
+    unzip -tq ../dist/*.zip
+)
+
+# A 1 MiB gap and a 64 MiB FAT32 boot volume. The Pi adds LittleFS in
+# unallocated space on the physical card, keeping the download small.
+image="$work/${name}_${version}_pizero.img"
+truncate -s 65M "$image"
+sfdisk --quiet "$image" <<'MBR'
+label: dos
+unit: sectors
+
+start=2048, size=131072, type=c, bootable
+MBR
+truncate -s 64M "$work/boot.fat"
+mkfs.fat -F 32 -s 1 -S 512 -h 2048 -n MAMEBOX "$work/boot.fat"
+# Keep the blank legacy settings file in the ZIP only. A FAT copy
+# on the image would be stale after the first save to LittleFS.
+rm "$work/card/MAMEBOX.CFG"
+mcopy -i "$work/boot.fat" "$work/card/"* ::/
+fsck.fat -n "$work/boot.fat"
+dd if="$work/boot.fat" of="$image" bs=1M seek=1 conv=notrunc status=none
+mcopy -i "$image@@1048576" ::/kernel.img "$work/readback.img"
+cmp build/boot/kernel.img "$work/readback.img"
+MAMEBOX_TEST_IMAGE="$image" go test -count=1 -run '^TestReleaseCard$' ./internal/firmware
+gzip -nc "$image" > "$work/dist/${name}_${version}_pizero.img.gz"
+(
+    cd "$work/dist"
+    gzip -t ./*.img.gz
+    sha256sum ./*.zip ./*.img.gz > SHA256SUMS
     sha256sum -c SHA256SUMS
 )
 rm -rf dist
