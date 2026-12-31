@@ -6,6 +6,7 @@ toolchain go1.27.5
 
 require (
 	github.com/rs/zerolog v1.35.1
+	github.com/soypat/lfs v0.2.2
 	github.com/usbarmory/tamago v1.27.5
 )
 
