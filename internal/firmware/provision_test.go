@@ -93,7 +93,11 @@ func TestBootImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() {
+		if err := f.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	s := &sparseSD{blocks: make(map[uint32]sector)}
 	for _, lba := range []uint32{0, bootStart} {
 		var b sector
