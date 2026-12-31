@@ -16,6 +16,7 @@ type panel struct {
 	probe        probe
 	setup        wizard
 	waitRelease  bool
+	servicedIO   bool
 	storageError string
 	settings     mapStore
 }
@@ -223,7 +224,17 @@ func (p *panel) configure(d *controller, now uint32) {
 	s.reply = z.sample(raw, now)
 }
 
-func (p *panel) scan(d *controller, now uint32) {
+// Poll while the SD driver or image verifier is busy without reentering
+// setup or filesystem code.
+func (p *panel) serviceIO(d *controller, now uint32) {
+	p.servicedIO = true
+	if p.setup.mask == 0 {
+		p.gameplay(d, now)
+	}
+	d.poll(now)
+}
+
+func (p *panel) scan(d *controller, now uint32) uint32 {
 	if p.boot.trial && p.boot.vol != nil {
 		p.boot.confirm(now, d.hidOK && d.configuration == 1 && !d.halted && !d.serial.failed && p.storageError == "")
 	}
@@ -234,11 +245,17 @@ func (p *panel) scan(d *controller, now uint32) {
 	// card. Leave firmware commands for the next scan.
 	if p.setup.mask != 0 || (d.serial.cmd != 0 && d.serial.cmd <= cmdHelp) {
 		p.configure(d, now)
-		if p.setup.mask != 0 {
-			return
-		}
 	}
-	p.gameplay(d, now)
+	// A nested poll may have recorded a newer switch edge or HID
+	// submission. Reusing the old time would look like a timer wrap.
+	if p.servicedIO {
+		now = micros()
+		p.servicedIO = false
+	}
+	if p.setup.mask == 0 {
+		p.gameplay(d, now)
+	}
+	return now
 }
 
 func (p *panel) gameplay(d *controller, now uint32) {

@@ -95,8 +95,7 @@ func sendFirmware(t *testing.T, p *panel, path string, prompt bool) {
 		if p.transfer != nil && p.transfer.file != nil && !pressed {
 			registers[levels] &^= 1 << testMap[0]
 		}
-		p.scan(d, clock)
-		d.poll(clock)
+		d.poll(p.scan(d, clock))
 		if d.busy {
 			if p.transfer != nil && p.transfer.file != nil {
 				if d.current != (report{}) {
@@ -161,6 +160,24 @@ func sendFirmware(t *testing.T, p *panel, path string, prompt bool) {
 	}
 	if !pressed || !released {
 		t.Fatal("HID press or release missed during upload")
+	}
+}
+
+func TestDebounceAcrossStoragePoll(t *testing.T) {
+	d := serialFixture(t, 0)
+	p := panel{w: testMap.wiring(2500)}
+	start := clock
+	clock += 50
+	registers[levels] = header &^ (1 << testMap[0])
+	p.serviceIO(d, clock)
+	registers[levels] = header // contact bounces before the outer scan resumes
+	now := p.scan(d, start)
+	if d.current == (report{}) || !d.prioritizeHID(now) {
+		t.Fatal("resuming the scan skipped debounce or the HID priority interval")
+	}
+	p.scan(d, start+2550)
+	if d.current != (report{}) {
+		t.Fatal("switch stayed pressed past the debounce interval")
 	}
 }
 

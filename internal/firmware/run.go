@@ -26,7 +26,7 @@ func Run() {
 	}
 	sd.usb, sd.panel = &usb, &p
 	if p.boot.vol != nil {
-		p.boot.vol.poll = func() { sd.service(micros()) }
+		p.boot.vol.poll = func() { p.serviceIO(&usb, micros()) }
 	}
 	if p.w.probe {
 		log.Info().Msg("Starting wiring probe")
@@ -34,8 +34,6 @@ func Run() {
 		log.Info().Uint32("debounce_us", p.w.debounce).Msg("Starting gameplay scan")
 	}
 	for {
-		now := micros()
-		p.scan(&usb, now)
-		usb.poll(now)
+		usb.poll(p.scan(&usb, micros()))
 	}
 }
