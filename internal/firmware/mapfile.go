@@ -96,11 +96,47 @@ func decodeSlot(data *sector) (mapFile, bool) {
 	if n == 0 || n > settingsCapacity || le.Uint32(data[508:]) != crc32.ChecksumIEEE(data[:508]) {
 		return mapFile{}, false
 	}
-	if err := proto.Unmarshal(data[18:18+n], f.config); err != nil || len(f.config.Pins) != len(f.pins) {
+	if err := proto.Unmarshal(data[18:18+n], f.config); err != nil || !f.readPins() {
 		return mapFile{}, false
 	}
-	f.pins = pinMap(f.config.Pins)
 	return f, f.pins.mask() != 0
+}
+
+// Keep the positional layout confined to the boundary with the scanner.
+func controlFields(p *configpb.PlayerControls) [8]*uint32 {
+	return [8]*uint32{&p.Up, &p.Down, &p.Left, &p.Right, &p.Button_1, &p.Button_2, &p.Button_3, &p.Start}
+}
+
+func (f *mapFile) readPins() bool {
+	c := f.config
+	for player, p := range [...]*configpb.PlayerControls{c.Player_1, c.Player_2} {
+		if p == nil {
+			return false
+		}
+		for i, pin := range controlFields(p) {
+			if *pin > 27 { // Reject overflow before narrowing to uint8.
+				return false
+			}
+			f.pins[player*8+i] = uint8(*pin)
+		}
+	}
+	return true
+}
+
+func (f *mapFile) setPins(pins pinMap) {
+	c := f.config
+	// Reuse both messages so unknown fields survive at every level.
+	if c.Player_1 == nil {
+		c.Player_1 = new(configpb.PlayerControls)
+	}
+	if c.Player_2 == nil {
+		c.Player_2 = new(configpb.PlayerControls)
+	}
+	for player, p := range [...]*configpb.PlayerControls{c.Player_1, c.Player_2} {
+		for i, pin := range controlFields(p) {
+			*pin = uint32(pins[player*8+i])
+		}
+	}
 }
 
 func saveMap(file mapStore, pins pinMap) string {
@@ -114,8 +150,7 @@ func saveMap(file mapStore, pins pinMap) string {
 	if f.version == ^uint64(0) {
 		return "Mapping generation exhausted."
 	}
-	// Update the decoded message so fields added by newer firmware survive.
-	f.config.Pins = pins[:]
+	f.setPins(pins)
 	payload, err := proto.Marshal(f.config)
 	if err != nil || len(payload) > settingsCapacity {
 		return "Cannot encode settings in one MAMEBOX.CFG sector."

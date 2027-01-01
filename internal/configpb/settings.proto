@@ -5,6 +5,22 @@ option go_package = "github.com/tobias-/mamebox-control/internal/configpb";
 
 // Shared across firmware slots. Never reuse retired field numbers.
 message Settings {
-  // 16 GPIO numbers in pinMap order, including optional button placeholders.
-  bytes pins = 1;
+  reserved 1;
+  reserved "pins";
+
+  PlayerControls player_1 = 2;
+  PlayerControls player_2 = 3;
+}
+
+// Values are BCM GPIO numbers (2..27), not physical header positions.
+// Both players must have distinct pins across all assigned controls.
+message PlayerControls {
+  uint32 up = 1;
+  uint32 down = 2;
+  uint32 left = 3;
+  uint32 right = 4;
+  uint32 button_1 = 5;
+  uint32 button_2 = 6;
+  uint32 button_3 = 7; // Omit for a two-button panel (zero means unused).
+  uint32 start = 8;
 }
