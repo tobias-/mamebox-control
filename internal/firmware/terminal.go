@@ -6,7 +6,7 @@ import (
 )
 
 // A terminal command is one ASCII line. Read at most one DMA word per
-// scan and never echo host data (including modem probes and local echo).
+// scan. Keep echo bounded even when the host stops reading.
 type command byte
 
 const (
@@ -29,6 +29,8 @@ type terminal struct {
 	prefix, lastRX uint32
 	draining       bool
 	rxSize, rxPos  uint32
+	echo           [63]byte
+	echoN          int
 	input          [16]byte
 	n              int
 	bad            bool
@@ -58,6 +60,38 @@ func (t *terminal) receiveWord(now uint32) {
 	}
 }
 
+// Echo only command text. Hold the initial r until we can distinguish
+// rollback/reboot from the "rz" preamble sent by sz.
+func (t *terminal) echoByte(c byte) {
+	if t.echoN < len(t.echo) {
+		t.echo[t.echoN] = c
+		t.echoN++
+	}
+}
+
+func (t *terminal) echoInput(c byte) {
+	if t.bad {
+		return
+	}
+	if t.n == 0 {
+		switch c {
+		case '*', 'A', 'a': // ZMODEM header or modem AT probe
+			t.bad = true
+			return
+		case 'r':
+			return
+		}
+	}
+	if t.n == 1 && t.input[0] == 'r' {
+		if c == 'z' {
+			t.bad = true
+			return
+		}
+		t.echoByte('r')
+	}
+	t.echoByte(c)
+}
+
 func (t *terminal) feed(c byte) {
 	if t.z != nil {
 		t.z.Feed(c)
@@ -80,10 +114,22 @@ func (t *terminal) feed(c byte) {
 		t.cmd = cmdCancel
 	case 8, 127:
 		if t.n > 0 {
+			if !t.bad && (t.n != 1 || t.input[0] != 'r') {
+				t.echoByte('\b')
+				t.echoByte(' ')
+				t.echoByte('\b')
+			}
 			t.n--
 		}
 	case '\r', '\n':
 		if !t.bad && t.n > 0 && t.cmd == 0 {
+			t.echoByte('\r')
+			t.echoByte('\n')
+			for i, b := range t.input[:t.n] {
+				if b >= 'A' && b <= 'Z' {
+					t.input[i] += 'a' - 'A'
+				}
+			}
 			switch string(t.input[:t.n]) {
 			case "setup", "setup 2":
 				t.cmd = cmdSetup
@@ -117,12 +163,12 @@ func (t *terminal) feed(c byte) {
 			t.bad = true
 			return
 		}
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
+		t.echoInput(c)
 		t.input[t.n] = c
 		t.n++
 	}
 }
 
-func (s *serialPort) replying() bool { return s.reply != "" || s.sendingReply }
+func (s *serialPort) replying() bool {
+	return s.reply != "" || s.sendingReply || s.echoN != 0
+}
