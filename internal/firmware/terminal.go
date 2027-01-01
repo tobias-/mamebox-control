@@ -15,6 +15,7 @@ const (
 	cmdSave
 	cmdUndo
 	cmdCancel
+	cmdStat
 	cmdHelp
 	cmdUpload
 	cmdRollback
@@ -98,6 +99,8 @@ func (t *terminal) feed(c byte) {
 				t.cmd = cmdUpload
 			case "rollback":
 				t.cmd = cmdRollback
+			case "stat":
+				t.cmd = cmdStat
 			case "history":
 				t.cmd = cmdHistory
 			case "version":

@@ -51,7 +51,7 @@ func (s *session) output(t *testing.T) string {
 	t.Helper()
 	var text bytes.Buffer
 	for i := 0; s.d.serial.replying(); i++ {
-		if i >= 12 {
+		if i >= 40 { // stat spans multiple CDC buffers.
 			t.Fatal("console stalled")
 		}
 		if n := s.d.serial.flight; n != 0 {
