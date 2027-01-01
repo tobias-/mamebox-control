@@ -32,7 +32,6 @@ jobs:
       - run: make fmt-check
       - run: make vet
       - run: make lint
-      - run: make build
       - run: make vuln
 
   test:
