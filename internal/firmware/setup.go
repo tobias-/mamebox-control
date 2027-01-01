@@ -198,7 +198,8 @@ func (p *panel) configure(d *controller, now uint32) {
 		p.finish(s, "Setup cancelled. Mapping unchanged.\r\n")
 		return
 	}
-	if s.replying() {
+	// A key echo can still be in flight when Enter arrives.
+	if s.reply != "" || (s.sendingReply && !s.echoing) {
 		return
 	}
 	raw := ^read32(levels) & z.mask

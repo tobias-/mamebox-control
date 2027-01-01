@@ -18,7 +18,7 @@ type serialPort struct {
 	rearmOUT               bool
 	halted, restart, flush byte
 	failed                 bool
-	sendingReply           bool
+	sendingReply, echoing  bool
 	resumeIN               bool
 
 	// Keep the queue head until the last byte is acknowledged. A bus reset
@@ -51,6 +51,7 @@ func (d *controller) serialControl(req setup) ([]byte, action) {
 				if !dtr {
 					s.terminal = terminal{}
 					if s.sendingReply {
+						s.echoing = false
 						s.flight, s.offset, s.size, s.sendingReply = 0, 0, 0, false
 						s.restart |= logEP
 						return nil, setSerial
@@ -231,7 +232,7 @@ func (d *controller) serialEvents(status uint32) {
 					if !s.sendingReply {
 						d.logs.pop()
 					}
-					s.sendingReply = false
+					s.sendingReply, s.echoing = false, false
 					s.size, s.offset = 0, 0
 				}
 			}
@@ -285,7 +286,11 @@ func (d *controller) serviceSerial(now uint32) {
 	// pass that recognizes an upload. Leave the record in the queue to
 	// restart from byte zero afterwards. Never overwrite live DMA memory.
 	quiet := s.cmd == cmdUpload || s.z != nil || s.draining
-	if quiet && !s.sendingReply && s.size != 0 {
+	if quiet {
+		s.echoN = 0
+	}
+	if quiet && (!s.sendingReply || s.echoing) && s.size != 0 {
+		s.sendingReply, s.echoing = false, false
 		s.size, s.offset = 0, 0
 		if s.flight != 0 {
 			s.flight = 0
@@ -310,6 +315,10 @@ func (d *controller) serviceSerial(now uint32) {
 	// Finish parsing the current OUT packet before starting more log data.
 	if !s.sendingReply && s.rxPos < s.rxSize && s.z == nil && !s.draining {
 		return
+	}
+	if s.size == 0 && s.echoN > 0 {
+		s.size = copy(s.line[:], s.echo[:s.echoN])
+		s.sendingReply, s.echoing, s.echoN = true, true, 0
 	}
 	if s.size == 0 && s.z != nil && s.z.Reply != "" {
 		s.reply, s.z.Reply = s.z.Reply, ""

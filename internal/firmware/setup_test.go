@@ -242,10 +242,45 @@ func TestPromptWaitsForLogBoundary(t *testing.T) {
 		t.Fatal("setup interrupted a log packet")
 	}
 	text := s.output(t)
-	if !strings.HasPrefix(text, "{") || !strings.Contains(text, "}\nSetup started.") {
+	if !strings.HasPrefix(text, "{") || !strings.Contains(text, "}\nsetup\r\nSetup started.") {
 		t.Fatalf("interleaved output %q", text)
 	}
 	if s.d.logs.count != 0 {
 		t.Fatal("log not acknowledged")
+	}
+}
+
+func TestCommandEcho(t *testing.T) {
+	s := newSession(t)
+	s.d.logs = nil
+	for _, key := range []string{"S", "e", "t", "x", "\x7f", "u", "p"} {
+		s.send(t, key)
+		want := key
+		if key == "\x7f" {
+			want = "\b \b"
+		}
+		if got := s.output(t); got != want {
+			t.Fatalf("echo %q, want %q", got, want)
+		}
+	}
+	s.send(t, "\r\n")
+	if got := s.output(t); !strings.HasPrefix(got, "\r\nSetup started.") {
+		t.Fatalf("unexpected prompt %q", got)
+	}
+	s.send(t, "sa")
+	s.send(t, "ve\n")
+	if got := s.output(t); !strings.HasPrefix(got, "save\r\nFinish every") {
+		t.Fatalf("lost command during echo %q", got)
+	}
+}
+
+func TestNoModemEcho(t *testing.T) {
+	s := newSession(t)
+	s.d.logs = nil
+	for _, c := range []byte("AT\rrz\r**\x18") {
+		s.send(t, string(c))
+		if s.d.serial.replying() || s.d.serial.flight != 0 {
+			t.Fatalf("echoed modem traffic at %q", c)
+		}
 	}
 }
