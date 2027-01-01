@@ -149,7 +149,7 @@ func (z *wizard) sample(raw, now uint32) string {
 	return ""
 }
 
-const setupHelp = "Type setup for two buttons per player, or setup 3 for three. During setup use undo, cancel or save.\r\nFirmware: version, history, upload, rollback, cancel, reboot.\r\n"
+const setupHelp = "Type setup for two buttons per player, or setup 3 for three. During setup use undo, cancel or save.\r\nType stat for GPIO levels. Firmware: version, history, upload, rollback, cancel, reboot.\r\n"
 
 func (p *panel) finish(s *serialPort, msg string) {
 	s.interactive = false
@@ -169,6 +169,10 @@ func (p *panel) configure(d *controller, now uint32) {
 	cmd := s.cmd
 	s.cmd = 0
 	if z.mask == 0 {
+		if cmd == cmdStat {
+			s.reply = p.pinStatus(read32(levels))
+			return
+		}
 		if cmd != cmdSetup && cmd != cmdSetup3 {
 			if cmd != 0 {
 				s.reply = setupHelp
@@ -201,10 +205,13 @@ func (p *panel) configure(d *controller, now uint32) {
 	if s.replying() {
 		return
 	}
-	raw := ^read32(levels) & z.mask
+	high := read32(levels)
+	raw := ^high & z.mask
 	if cmd != 0 {
 		z.lastActivity = now
 		switch cmd {
+		case cmdStat:
+			s.reply = p.pinStatus(high) + z.prompt()
 		case cmdUndo:
 			s.reply = z.undo()
 		case cmdSave:
