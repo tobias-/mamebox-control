@@ -113,7 +113,7 @@ func (t *terminal) feed(c byte) {
 		t.cmd = cmdCancel
 	case 8, 127:
 		if t.n > 0 {
-			if !t.bad && !(t.n == 1 && t.input[0] == 'r') {
+			if !t.bad && (t.n != 1 || t.input[0] != 'r') {
 				t.echoByte('\b')
 				t.echoByte(' ')
 				t.echoByte('\b')
