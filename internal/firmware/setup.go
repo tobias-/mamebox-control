@@ -172,6 +172,7 @@ func (p *panel) configure(d *controller, now uint32) {
 	s.cmd = 0
 	if z.mask == 0 {
 		if cmd == cmdMonitor {
+			d.sleep = startHold{}
 			d.update(report{})
 			p.play, p.probe = scanner{}, probe{}
 			p.waitRelease = true
@@ -194,6 +195,7 @@ func (p *panel) configure(d *controller, now uint32) {
 			s.reply = p.storageError + " Setup unavailable.\r\n"
 			return
 		}
+		d.sleep = startHold{}
 		d.update(report{}) // release any held keys before taking over inputs
 		if p.w.mask == 0 {
 			p.warning = faultSignal{}
@@ -313,7 +315,13 @@ func (p *panel) gameplay(d *controller, now uint32) {
 		if r, changed := p.probe.sample(^pins&w.mask, now); changed {
 			d.update(r)
 		}
-	} else if p.play.sample(w, pins, now) {
+		return
+	}
+	if p.play.sample(w, pins, now) {
 		d.update(w.encode(p.play.pressed))
+	}
+	// Check elapsed time even on scans with no new edges.
+	if d.configuration == 1 && d.sleep.sample(w, p.play.pressed, now) {
+		d.sleep.queued, d.pending = true, true
 	}
 }
