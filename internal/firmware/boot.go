@@ -103,23 +103,6 @@ func (m *bootManager) publish(s selection) bool {
 	return true
 }
 
-func (v *volume) readImage(path string) []byte {
-	var f lfs.File
-	if v.fs.OpenFile(&f, path, lfs.ReadOnly) != nil {
-		return nil
-	}
-	size := f.Size()
-	var img []byte
-	if size >= firmwareimage.MinSize && size <= firmwareimage.MaxSize {
-		img = make([]byte, size)
-	}
-	n, err := f.Read(img)
-	if f.Close() != nil || err != nil || n != len(img) || !firmwareimage.Valid(img, v.poll) {
-		return nil
-	}
-	return img
-}
-
 const (
 	handoffMagic = 0x4d420000
 	watchdogFlag = 0x100
