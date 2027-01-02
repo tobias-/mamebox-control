@@ -151,7 +151,7 @@ func (z *wizard) sample(raw, now uint32) string {
 	return ""
 }
 
-const setupHelp = "Type setup for two buttons per player, or setup 3 for three. During setup use undo, cancel or save.\r\nType stat for GPIO levels and changes since the previous stat. Firmware: version, history, upload, rollback, cancel, reboot.\r\n"
+const setupHelp = "Type setup for two buttons per player, or setup 3 for three. During setup use undo, cancel or save.\r\nType stat for GPIO levels and changes since the previous stat. Type monitor to watch changes with keys muted. Any command stops.\r\nFirmware: version, history, upload, rollback, cancel, reboot.\r\n"
 
 func (p *panel) finish(s *serialPort, msg string) {
 	s.interactive = false
@@ -171,6 +171,14 @@ func (p *panel) configure(d *controller, now uint32) {
 	cmd := s.cmd
 	s.cmd = 0
 	if z.mask == 0 {
+		if cmd == cmdMonitor {
+			d.update(report{})
+			p.play, p.probe = scanner{}, probe{}
+			p.waitRelease = true
+			s.watch = pinMonitor{active: true, previous: read32(levels)}
+			s.reply = "Monitoring GPIO 2-27. Any command, Ctrl+C or Escape stops.\r\n"
+			return
+		}
 		if cmd == cmdStat {
 			s.reply = p.pinStatus(read32(levels))
 			return
@@ -282,6 +290,13 @@ func (p *panel) scan(d *controller, now uint32) uint32 {
 }
 
 func (p *panel) gameplay(d *controller, now uint32) {
+	if m := &d.serial.watch; m.active {
+		if d.serial.dtr && !d.serial.failed {
+			m.sample(read32(levels))
+			return
+		}
+		*m = pinMonitor{}
+	}
 	w := &p.w
 	if w.mask == 0 {
 		// Keep polling USB while the console is available to repair the map.

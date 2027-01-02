@@ -6,6 +6,12 @@ import (
 	"testing"
 )
 
+// Expected BCM order along the physical header, excluding reserved pins.
+var statGPIOs = [...]int{
+	2, 3, 4, 14, 15, 17, 18, 27, 22, 23, 24, 10, 9,
+	25, 11, 8, 7, 5, 6, 12, 13, 19, 16, 26, 20, 21,
+}
+
 func TestStatSnapshot(t *testing.T) {
 	s := newSession(t)
 	s.d.logs = nil
@@ -17,11 +23,17 @@ func TestStatSnapshot(t *testing.T) {
 	if !found || len(rows) != 26 {
 		t.Fatalf("expected header and 26 GPIOs, got %q", got)
 	}
-	for pin := 2; pin <= 27; pin++ {
-		row := strings.Fields(rows[pin-2])
+	lastJ8 := 0
+	for i, pin := range statGPIOs {
+		row := strings.Fields(rows[i])
 		if len(row) < 6 || row[0] != strconv.Itoa(pin) || row[2] != "-" || row[3] != "HIGH" {
 			t.Fatalf("GPIO %d: %v", pin, row)
 		}
+		j8, err := strconv.Atoi(row[1])
+		if err != nil || j8 <= lastJ8 {
+			t.Fatalf("expected increasing J8 pins after %d, got %v", lastJ8, row)
+		}
+		lastJ8 = j8
 	}
 	for _, name := range []string{"Player 1 Up", "Player 2 Up", "Player 1 Button 1", "Player 2 Start"} {
 		if !strings.Contains(got, "Released  "+name+"\r\n") {
@@ -81,12 +93,100 @@ func TestStatChanges(t *testing.T) {
 		}
 		for i, line := range rows {
 			want := "-"
-			if tc.changed&(1<<(i+2)) != 0 {
+			if tc.changed&(1<<statGPIOs[i]) != 0 {
 				want = "YES"
 			}
 			if fields := strings.Fields(line); len(fields) < 3 || fields[2] != want {
 				t.Fatalf("levels %#x: expected Changed %s in %q", tc.high, want, line)
 			}
+		}
+	}
+}
+
+func TestMonitor(t *testing.T) {
+	s := newSession(t)
+	s.d.logs = nil
+	s.p.w = testMap.wiring(2500)
+	s.send(t, "MoNiToR\r\n")
+	if got := s.output(t); !strings.HasPrefix(got, "MoNiToR\r\nMonitoring") || !s.d.serial.watch.active {
+		t.Fatalf("monitor start: %q", got)
+	}
+	s.tick(0, 1)
+	if s.d.serial.replying() {
+		t.Fatal("idle monitor produced output")
+	}
+	pin := testMap[0]
+	s.tick(1<<pin, 1)
+	s.tick(1<<pin, 5000)
+	if s.d.current != (report{}) || s.d.busy {
+		t.Fatal("monitor sent a key")
+	}
+	s.tick(0, 1)
+	label := "GPIO " + strconv.Itoa(int(pin))
+	if got := s.output(t); got != label+" LOW\r\n"+label+" HIGH\r\n" {
+		t.Fatalf("unexpected edges: %q", got)
+	}
+	s.send(t, "st")
+	if got := s.output(t); got != "st" || !s.d.serial.watch.active {
+		t.Fatalf("partial command echo: %q", got)
+	}
+	s.send(t, "at\r")
+	if got := s.output(t); !strings.HasPrefix(got, "at\r\nBCM") || s.d.serial.watch.active {
+		t.Fatalf("stat did not replace monitor: %q", got)
+	}
+}
+
+func TestMonitorExitHeld(t *testing.T) {
+	s := newSession(t)
+	s.d.logs = nil
+	s.p.w = testMap.wiring(2500)
+	s.send(t, "stat+\r")
+	s.output(t)
+	held := uint32(1) << testMap[0]
+	s.tick(held, 1)
+	s.d.serial.feed(3)
+	s.tick(held, 5000)
+	if s.d.serial.watch.active || !s.p.waitRelease || s.d.current != (report{}) {
+		t.Fatal("held key leaked on exit")
+	}
+	s.tick(0, 1)
+	if s.p.waitRelease {
+		t.Fatal("neutral did not rearm controls")
+	}
+}
+
+func TestMonitorQueue(t *testing.T) {
+	var m pinMonitor
+	var buf [256]byte
+	m.sample(1<<1 | 1<<2 | 1<<27 | 1<<28)
+	for _, want := range []string{"GPIO 2 HIGH\r\n", "GPIO 27 HIGH\r\n", ""} {
+		n := m.next(&buf)
+		if string(buf[:n]) != want {
+			t.Fatalf("got %q, want %q", buf[:n], want)
+		}
+	}
+	for i := 0; i <= len(m.queue); i++ {
+		m.sample(m.previous ^ 4)
+	}
+	if !m.overflow || m.count != len(m.queue) {
+		t.Fatal("missing overflow indication")
+	}
+}
+
+func TestMonitorStopKeys(t *testing.T) {
+	for _, key := range []byte{3, 27} {
+		var term terminal
+		term.watch.active = true
+		term.feed('s')
+		term.feed(key)
+		if term.watch.active || term.n != 0 || term.bad || term.cmd != 0 {
+			t.Fatalf("stop key %d left pending input", key)
+		}
+		for _, c := range []byte("stat\r") {
+			term.feed(c)
+		}
+		if term.cmd != cmdStat {
+			t.Fatalf("lost next command after key %d", key)
 		}
 	}
 }
