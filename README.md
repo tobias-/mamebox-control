@@ -118,7 +118,7 @@ On Linux, close any other terminal using the port. With `lrzsz` installed, you c
 
 | Command | Effect |
 | --- | --- |
-| `stat` | Show a single snapshot of BCM GPIO2–27, physical J8 pin, HIGH/LOW, instantaneous pressed/released state and assigned name (e.g. Player 1 Up). Inactive pins show `-` for state. During setup, names reflect assignments made so far. |
+| `stat` | Show a single snapshot of BCM GPIO2–27, physical J8 pin, HIGH/LOW, instantaneous pressed/released state and assigned name (e.g. Player 1 Up). The `Changed` column shows `YES` when the raw level differs from the previous `stat`, including on unmapped pins. `-` means unchanged or the first reading after boot. A press and release between readings will not show up. Inactive pins show `-` for state. During setup, names reflect assignments made so far. |
 | `version` | Show running version, Git revision, slot, trial status, confirmed image, previous image and next boot. |
 | `history` | Show the last 16 upload and rollback attempts, newest first. |
 | `upload` | Request a ZMODEM send from the host. |
