@@ -115,12 +115,8 @@ func (v *volume) readKernel(id slot) []byte {
 	}
 	img := make([]byte, size)
 	copy(img, first[:])
-	var b sector
-	for off := pageBytes; off < size; off += pageBytes {
-		if !v.card.read(sectors[off/pageBytes], &b) {
-			return nil
-		}
-		copy(img[off:], b[:])
+	if !v.kernelData(sectors[1:], img[pageBytes:], false, false) {
+		return nil
 	}
 	if !firmwareimage.Valid(img, v.poll) {
 		return nil
@@ -136,23 +132,35 @@ func (v *volume) copyKernel(id slot, img []byte) bool {
 	if len(img) == 0 || len(img) > len(sectors)*pageBytes {
 		return false
 	}
-	var b sector
-	for off := pageBytes; off < len(img); off += pageBytes {
-		n := copy(b[:], img[off:])
-		clear(b[n:])
-		if !v.card.write(sectors[off/pageBytes], &b) {
-			return false
-		}
-	}
-	copy(b[:], img)
-	if !v.card.write(sectors[0], &b) {
+	if len(img) < pageBytes || !v.kernelData(sectors[1:], img[pageBytes:], true, false) {
 		return false
 	}
-	for off := 0; off < len(img); off += pageBytes {
-		n := min(pageBytes, len(img)-off)
-		if !v.card.read(sectors[off/pageBytes], &b) || !bytes.Equal(b[:n], img[off:off+n]) {
+	var b sector
+	copy(b[:], img)
+	return v.card.write(sectors[0], &b) && v.kernelData(sectors, img, false, true)
+}
+
+func (v *volume) kernelData(sectors []uint32, img []byte, write, verify bool) bool {
+	scratch := make([]byte, maxBlocks*pageBytes)
+	for len(img) > 0 {
+		count := runLength(sectors, len(img))
+		buf := scratch[:count*pageBytes]
+		n := min(len(buf), len(img))
+		if write {
+			copy(buf, img[:n])
+			clear(buf[n:])
+		}
+		if !transferBlocks(v.card, sectors[0], buf, write) {
 			return false
 		}
+		if verify {
+			if !bytes.Equal(buf[:n], img[:n]) {
+				return false
+			}
+		} else if !write {
+			copy(img, buf[:n])
+		}
+		img, sectors = img[n:], sectors[count:]
 	}
 	return true
 }
