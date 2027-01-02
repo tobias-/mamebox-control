@@ -5,7 +5,6 @@ package firmware
 import (
 	"strings"
 
-	"github.com/soypat/lfs"
 	"github.com/tobias-/mamebox-control/internal/firmwareimage"
 	"github.com/tobias-/mamebox-control/internal/zmodem"
 )
@@ -13,8 +12,26 @@ import (
 const abortZ = "\x18\x18\x18\x18\x18\x18\x18\x18\x08\x08\x08\x08\x08\x08\x08\x08\r\n"
 
 type upload struct {
-	rx   *zmodem.Receiver
-	file *lfs.File
+	rx     *zmodem.Receiver
+	image  []byte
+	closed bool
+}
+
+// Allocate once using the declared size. Never grow the buffer on input.
+func (u *upload) begin(size uint32) bool {
+	if u.image != nil || size < firmwareimage.MinSize || size > firmwareimage.MaxSize || size%4 != 0 {
+		return false
+	}
+	u.image = make([]byte, 0, size)
+	return true
+}
+
+func (u *upload) add(data []byte) bool {
+	if u.image == nil || u.closed || len(data) > cap(u.image)-len(u.image) {
+		return false
+	}
+	u.image = append(u.image, data...)
+	return true
 }
 
 func (m *bootManager) queue(id slot) string {
@@ -109,7 +126,7 @@ func (p *panel) updates(s *serialPort, now uint32) {
 }
 
 // Storage calls may recursively service USB but never run this handler.
-// The receiver holds the DMA cursor at the event until storage catches up.
+// Copy each accepted subpacket before returning its buffer to ZMODEM.
 func (p *panel) receiveUpload(s *serialPort, now uint32) {
 	r, m := s.z, &p.boot
 	if p.transfer == nil {
@@ -128,27 +145,26 @@ func (p *panel) receiveUpload(s *serialPort, now uint32) {
 	case zmodem.Receiving:
 		return
 	case zmodem.Open:
-		f := new(lfs.File)
-		if r.Size < firmwareimage.MinSize || m.vol.fs.OpenFile(f, uploadTemp, lfs.Create|lfs.WriteOnly|lfs.Truncate) != nil {
-			p.abortUpload(s, "Expected kernel.img or cannot open temporary file.")
+		if !u.begin(r.Size) {
+			p.abortUpload(s, "Expected one kernel.img with a valid size.")
 			return
 		}
-		u.file = f
 	case zmodem.Write:
-		n, err := u.file.Write(r.Data())
-		if err != nil || n != len(r.Data()) {
-			p.abortUpload(s, "Temporary image write failed.")
+		if !u.add(r.Data()) {
+			p.abortUpload(s, "Unexpected firmware data.")
 			return
 		}
 	case zmodem.Close:
-		f := u.file
-		u.file = nil
-		err := f.Sync()
-		if f.Close() != nil || err != nil {
-			p.abortUpload(s, "Cannot flush temporary image.")
+		if u.image == nil || len(u.image) != cap(u.image) || uint32(len(u.image)) != r.Size {
+			p.abortUpload(s, "Incomplete firmware image.")
 			return
 		}
+		u.closed = true
 	case zmodem.Done:
+		if !u.closed {
+			p.abortUpload(s, "Missing firmware image.")
+			return
+		}
 		// The sender can close its port after OO. Installation continues
 		// independently and version reports the persisted selection.
 		s.z, p.transfer = nil, nil
@@ -157,7 +173,7 @@ func (p *panel) receiveUpload(s *serialPort, now uint32) {
 		s.installing = true
 		s.reply = "\r\nReceived. Verifying and installing, keep power connected.\r\n"
 		log.Info().Uint32("bytes", r.Size).Msg("ZMODEM transfer complete")
-		result := m.install()
+		result := m.install(u.image)
 		s.installing = false
 		if s.dtr && !s.failed {
 			s.reply = result
@@ -173,12 +189,6 @@ func (p *panel) receiveUpload(s *serialPort, now uint32) {
 func (p *panel) abortUpload(s *serialPort, reason string) {
 	u := p.transfer
 	p.transfer = nil
-	if u.file != nil {
-		if err := u.file.Close(); err != nil {
-			log.Warn().Msg("Upload close failed")
-		}
-	}
-	p.boot.vol.discardUpload()
 	p.boot.attempt(p.boot.spare(), "upload", reason)
 	if s.z == u.rx {
 		s.z, s.draining, s.lastRX = nil, true, micros()
@@ -188,19 +198,11 @@ func (p *panel) abortUpload(s *serialPort, reason string) {
 	}
 }
 
-func (v *volume) discardUpload() {
-	if err := v.fs.Remove(uploadTemp); err != nil {
-		log.Debug().Msg("No upload removed")
-	}
-}
-
-// Reopen and verify the completed staging file before touching any image
-// slot. Copy from that verified snapshot, then verify the destination.
-func (m *bootManager) install() string {
+// Verify the RAM image before touching any slot. copyKernel reads the
+// spare slot back before we publish the new boot selection.
+func (m *bootManager) install(img []byte) string {
 	v := m.vol
-	defer v.discardUpload()
-	img := v.readImage(uploadTemp)
-	if img == nil {
+	if !firmwareimage.Valid(img, v.poll) {
 		m.attempt(m.spare(), "upload", "invalid image")
 		return "Invalid Pi Zero firmware image. Boot unchanged.\r\n"
 	}
