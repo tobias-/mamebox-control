@@ -44,16 +44,12 @@ func (v *volume) transfer(buf []byte, start int64, write bool) (int, error) {
 	if start < 0 || start > dataCount || len(buf)%pageBytes != 0 || int64(len(buf)/pageBytes) > dataCount-start {
 		return 0, errSD
 	}
-	for i := 0; i < len(buf); i += pageBytes {
-		lba := v.start + uint32(start) + uint32(i/pageBytes)
-		p := (*sector)(buf[i:])
-		if write {
-			if !v.card.write(lba, p) {
-				return i, errSD
-			}
-		} else if !v.card.read(lba, p) {
+	for i := 0; i < len(buf); {
+		end := min(i+maxBlocks*pageBytes, len(buf))
+		if !transferBlocks(v.card, v.start+uint32(start)+uint32(i/pageBytes), buf[i:end], write) {
 			return i, errSD
 		}
+		i = end
 	}
 	return len(buf), nil
 }
