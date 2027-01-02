@@ -381,12 +381,22 @@ func TestUploadPausesMidWord(t *testing.T) {
 	s.z.Event = zmodem.Write
 	s.rxPos, s.rxSize, s.rearmOUT = 3, 12, true
 	d.poll(micros())
-	if !s.rearmOUT || s.rxPos != 3 {
+	if s.rearmOUT || s.rxPos != 3 || read32(out3+epDMA) != busAlias|(commandAddr+512) {
 		t.Fatalf("lost write boundary at byte %d", s.rxPos)
+	}
+	registers[commandAddr+512] = 0x2a2a2a2a
+	registers[out3+epSize] = d.bulkSize() - 4
+	d.event(out3, complete)
+	if !s.rearmOUT || s.rxPos != 3 || s.queuedBytes != 4 || read32(out3)&enable != 0 {
+		t.Fatal("two occupied slots must backpressure the host")
 	}
 	s.z.Event = zmodem.Receiving
 	d.poll(micros())
-	if s.rearmOUT || s.rxPos != 12 {
+	if !s.rearmOUT || s.rxPos != 12 {
 		t.Fatalf("did not resume after write at byte %d", s.rxPos)
+	}
+	d.poll(micros())
+	if s.rearmOUT || s.rxOffset != 512 || s.rxPos != 4 || read32(out3+epDMA) != busAlias|commandAddr {
+		t.Fatal("queued packet did not drain in order")
 	}
 }
