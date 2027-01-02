@@ -160,3 +160,21 @@ func TestMonitorQueue(t *testing.T) {
 		t.Fatal("missing overflow indication")
 	}
 }
+
+func TestMonitorStopKeys(t *testing.T) {
+	for _, key := range []byte{3, 27} {
+		var term terminal
+		term.watch.active = true
+		term.feed('s')
+		term.feed(key)
+		if term.watch.active || term.n != 0 || term.bad || term.cmd != 0 {
+			t.Fatalf("stop key %d left pending input", key)
+		}
+		for _, c := range []byte("stat\r") {
+			term.feed(c)
+		}
+		if term.cmd != cmdStat {
+			t.Fatalf("lost next command after key %d", key)
+		}
+	}
+}
