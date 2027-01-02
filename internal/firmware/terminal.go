@@ -34,6 +34,7 @@ type terminal struct {
 	prefix, lastRX uint32
 	draining       bool
 	rxSize, rxPos  uint32
+	rxOffset       uint32
 	echo           [63]byte
 	echoN          int
 	input          [16]byte
@@ -53,7 +54,7 @@ func (t *terminal) receiveWord(now uint32) {
 	}
 	// A ZMODEM event can stop input in the middle of a DMA word.
 	off := t.rxPos & 3
-	word := read32(commandAddr+t.rxPos-off) >> (8 * off)
+	word := read32(commandAddr+t.rxOffset+t.rxPos-off) >> (8 * off)
 	for i := off; i < 4 && t.rxPos < t.rxSize; i++ {
 		if t.z != nil && (t.z.Event != zmodem.Receiving || t.z.Reply != "") {
 			break
