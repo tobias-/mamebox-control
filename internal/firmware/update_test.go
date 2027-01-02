@@ -64,7 +64,7 @@ func startBoot(t *testing.T, card blockDevice) (panel, []byte) {
 
 // Run the real sender through simulated EP3 DMA, including packet splits,
 // OUT backpressure and the same foreground loop as the Pi.
-func sendFirmware(t *testing.T, p *panel, path string, prompt bool) {
+func sendFirmware(t *testing.T, p *panel, path string, prompt bool, checkStorage func()) {
 	t.Helper()
 	sz, err := exec.LookPath("sz")
 	if err != nil {
@@ -114,13 +114,16 @@ func sendFirmware(t *testing.T, p *panel, path string, prompt bool) {
 	tick := func() {
 		clock += 5
 		registers[levels] = header
-		if p.transfer != nil && p.transfer.file != nil && !pressed {
+		if p.transfer != nil && p.transfer.image != nil && !pressed {
 			registers[levels] &^= 1 << testMap[0]
 			d.logs.Info().Msg("queued during upload")
 		}
 		d.poll(p.scan(d, clock))
+		if p.transfer != nil {
+			checkStorage()
+		}
 		if d.busy {
-			if p.transfer != nil && p.transfer.file != nil {
+			if p.transfer != nil && p.transfer.image != nil {
 				if d.current != (report{}) {
 					pressed = true
 				} else if pressed {
@@ -245,6 +248,27 @@ func TestDebounceAcrossStoragePoll(t *testing.T) {
 	}
 }
 
+func TestUploadBuffer(t *testing.T) {
+	var u upload
+	for _, size := range []uint32{0, firmwareimage.MinSize - 4, firmwareimage.MinSize + 1, firmwareimage.MaxSize + 4} {
+		if u.begin(size) {
+			t.Fatalf("accepted size %d", size)
+		}
+	}
+	img := testImage(7)
+	if u.add(img) || !u.begin(uint32(len(img))) || u.begin(uint32(len(img))) {
+		t.Fatal("unexpected upload state")
+	}
+	chunk := bytes.Clone(img[:17])
+	if !u.add(chunk) {
+		t.Fatal("first subpacket rejected")
+	}
+	clear(chunk)
+	if u.add(img) || !u.add(img[17:]) || u.add([]byte{1}) || !bytes.Equal(u.image, img) {
+		t.Fatal("subpacket alias or buffer overflow")
+	}
+}
+
 func TestSerialFirmware(t *testing.T) {
 	for _, prompt := range []bool{false, true} {
 		c := newUpdateCard()
@@ -254,7 +278,12 @@ func TestSerialFirmware(t *testing.T) {
 		if err := os.WriteFile(path, want, 0600); err != nil {
 			t.Fatal(err)
 		}
-		sendFirmware(t, &p, path, prompt)
+		writes := len(c.writes)
+		sendFirmware(t, &p, path, prompt, func() {
+			if len(c.writes) != writes {
+				t.Fatal("SD write during ZMODEM reception")
+			}
+		})
 		if p.boot.running != slotA || p.boot.active != slotA {
 			t.Fatal("live firmware changed")
 		}
@@ -271,17 +300,7 @@ func TestSerialFirmware(t *testing.T) {
 
 func stage(t *testing.T, m *bootManager, img []byte) string {
 	t.Helper()
-	var f lfs.File
-	if err := m.vol.fs.OpenFile(&f, uploadTemp, lfs.Create|lfs.WriteOnly|lfs.Truncate); err != nil {
-		t.Fatal(err)
-	}
-	if n, err := f.Write(img); err != nil || n != len(img) {
-		t.Fatalf("stage %d: %v", n, err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return m.install()
+	return m.install(img)
 }
 
 func confirmTest(t *testing.T, p *panel) {
@@ -442,19 +461,8 @@ func TestRejectInvalidAndInterruptedUpdate(t *testing.T) {
 	p, _ = bootTest(t, c)
 	confirmTest(t, &p)
 	// Interrupt copying the next image before selection is changed.
-	var f lfs.File
-	v := p.boot.vol
-	if err := v.fs.OpenFile(&f, uploadTemp, lfs.Create|lfs.WriteOnly); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.Write(testImage(8)); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
 	c.failAfter = len(c.writes) + 20
-	p.boot.install()
+	p.boot.install(testImage(8))
 	c.failAfter = -1
 	p, got := bootTest(t, c)
 	if !bytes.Equal(got, img) || p.boot.trial || p.boot.next != noSlot {
@@ -542,15 +550,10 @@ func TestUploadCancellation(t *testing.T) {
 			if p.transfer == nil || s.z == nil {
 				t.Fatal("no session")
 			}
-			f := new(lfs.File)
 			v := p.boot.vol
-			if err := v.fs.OpenFile(f, uploadTemp, lfs.Create|lfs.WriteOnly); err != nil {
-				t.Fatal(err)
+			if !p.transfer.begin(firmwareimage.MinSize) || !p.transfer.add([]byte("partial image")) {
+				t.Fatal("cannot start partial upload")
 			}
-			if _, err := f.Write([]byte("partial image")); err != nil {
-				t.Fatal(err)
-			}
-			p.transfer.file = f
 			switch how {
 			case "DTR":
 				d.setDTR(t, 0)
