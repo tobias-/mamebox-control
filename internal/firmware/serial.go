@@ -269,13 +269,20 @@ func (d *controller) serviceSerial(now uint32) {
 		d.startSerial()
 	}
 	// Completions and setup still progress. Only new CDC traffic waits.
-	if d.configuration == 0 || s.failed || d.prioritizeHID(now) {
+	if d.configuration == 0 || s.failed || (s.z == nil && d.prioritizeHID(now)) {
 		return
 	}
 	blocked := s.restart | s.halted
 	if s.rearmOUT && blocked&commandEP == 0 {
-		if s.rxPos < s.rxSize {
+		// During uploads drain the current DMA packet in one poll. A
+		// pending ZMODEM event or reply leaves the cursor parked until
+		// the foreground handler or the IN endpoint can make progress.
+		for s.rxPos < s.rxSize {
+			before := s.rxPos
 			s.receiveWord(now)
+			if s.z == nil || s.rxPos == before {
+				break
+			}
 		}
 		if s.rxPos == s.rxSize {
 			d.armCommands()
