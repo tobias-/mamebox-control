@@ -7,10 +7,12 @@ import (
 	"strings"
 )
 
-// Physical J8 header positions indexed by BCM GPIO. GPIO0/1 are reserved.
-var j8Pin = [...]uint8{
-	2: 3, 5, 7, 29, 31, 26, 24, 21, 19, 23, 32, 33, 8, 10,
-	36, 11, 12, 35, 38, 40, 15, 16, 18, 22, 37, 13,
+// BCM GPIO by physical J8 position. Skip power, ground and reserved GPIO0/1.
+var bcmByJ8 = [...]uint8{
+	3: 2, 5: 3, 7: 4, 8: 14, 10: 15, 11: 17, 12: 18, 13: 27,
+	15: 22, 16: 23, 18: 24, 19: 10, 21: 9, 22: 25, 23: 11, 24: 8,
+	26: 7, 29: 5, 31: 6, 32: 12, 33: 13, 35: 19, 36: 16, 37: 26,
+	38: 20, 40: 21,
 }
 
 // Report one instantaneous GPIO sample without changing pulls or debounce state.
@@ -28,17 +30,21 @@ func (p *panel) pinStatus(high uint32) string {
 	var b strings.Builder
 	b.Grow(1400)
 	b.WriteString("BCM  J8  Changed  Level  State     Control\r\n")
-	for pin := 2; pin <= 27; pin++ {
+	for j8, gpio := range bcmByJ8 {
+		if gpio == 0 {
+			continue
+		}
+		pin := int(gpio)
 		bit := uint32(1) << pin
 		if pin < 10 {
 			b.WriteByte(' ')
 		}
 		b.WriteString(strconv.Itoa(pin))
 		b.WriteString("   ")
-		if j8Pin[pin] < 10 {
+		if j8 < 10 {
 			b.WriteByte(' ')
 		}
-		b.WriteString(strconv.Itoa(int(j8Pin[pin])))
+		b.WriteString(strconv.Itoa(j8))
 		if changed&bit != 0 {
 			b.WriteString("  YES    ")
 		} else {
