@@ -327,6 +327,13 @@ func (d *controller) serviceSerial(now uint32) {
 		s.size = copy(s.line[:], s.reply)
 		s.sendingReply, s.reply = true, s.reply[s.size:]
 	}
+	if s.size == 0 && s.watch.active {
+		s.size = s.watch.next(&s.line)
+		if s.size == 0 {
+			return // Keep the log stream out of the monitor.
+		}
+		s.sendingReply = true
+	}
 	if s.size == 0 {
 		if quiet || s.interactive || s.cmd != 0 || d.logs == nil || d.logs.count == 0 {
 			return
