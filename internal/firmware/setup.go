@@ -11,6 +11,8 @@ import (
 // A setup session owns the switches until save, cancel or disconnect.
 // The live mapping stays intact while the candidate is being built.
 type panel struct {
+	lastStat     uint32
+	haveStat     bool
 	transfer     *upload
 	boot         bootManager
 	w            wiring
@@ -149,7 +151,7 @@ func (z *wizard) sample(raw, now uint32) string {
 	return ""
 }
 
-const setupHelp = "Type setup for two buttons per player, or setup 3 for three. During setup use undo, cancel or save.\r\nType stat for GPIO levels. Firmware: version, history, upload, rollback, cancel, reboot.\r\n"
+const setupHelp = "Type setup for two buttons per player, or setup 3 for three. During setup use undo, cancel or save.\r\nType stat for GPIO levels and changes since the previous stat. Firmware: version, history, upload, rollback, cancel, reboot.\r\n"
 
 func (p *panel) finish(s *serialPort, msg string) {
 	s.interactive = false
