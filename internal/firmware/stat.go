@@ -19,9 +19,15 @@ func (p *panel) pinStatus(high uint32) string {
 	if p.setup.mask != 0 {
 		mask, low, pins = p.setup.mask, p.setup.mask, p.setup.pins
 	}
+	var changed uint32
+	if p.haveStat {
+		changed = high ^ p.lastStat
+	}
+	p.lastStat, p.haveStat = high, true
+
 	var b strings.Builder
 	b.Grow(1400)
-	b.WriteString("BCM  J8  Level  State     Control\r\n")
+	b.WriteString("BCM  J8  Changed  Level  State     Control\r\n")
 	for pin := 2; pin <= 27; pin++ {
 		bit := uint32(1) << pin
 		if pin < 10 {
@@ -33,6 +39,11 @@ func (p *panel) pinStatus(high uint32) string {
 			b.WriteByte(' ')
 		}
 		b.WriteString(strconv.Itoa(int(j8Pin[pin])))
+		if changed&bit != 0 {
+			b.WriteString("  YES    ")
+		} else {
+			b.WriteString("  -      ")
+		}
 		if high&bit != 0 {
 			b.WriteString("  HIGH   ")
 		} else {
