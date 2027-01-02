@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/tobias-/mamebox-control/internal/firmwareimage"
+	"github.com/tobias-/mamebox-control/internal/zmodem"
 )
 
 func serialFixture(t *testing.T, status uint32) *controller {
@@ -344,5 +347,41 @@ func TestHIDPriorityInterval(t *testing.T) {
 		if !d.busy || d.serial.flight == 0 || read32(keysAddr) != 1 {
 			t.Fatalf("idle HID endpoint starved serial after %d us", tt.interval)
 		}
+	}
+}
+
+func TestUploadDrainsPacket(t *testing.T) {
+	for _, speed := range []uint32{0, 2} {
+		d := serialFixture(t, speed)
+		d.setDTR(t, 1)
+		d.event(in2, complete)
+		s := &d.serial
+		s.z = zmodem.New(firmwareimage.MaxSize, false)
+		// Header search can consume the whole packet without a reply.
+		for i := uint32(0); i < d.bulkSize(); i += 4 {
+			registers[commandAddr+i] = 0x2a2a2a2a
+		}
+		d.update(report{1})
+		d.poll(micros())
+		registers[out3+epSize] = 0
+		d.event(out3, complete)
+		if s.rearmOUT || read32(out3)&enable == 0 {
+			t.Fatalf("bulk size %d: OUT stalled at byte %d", d.bulkSize(), s.rxPos)
+		}
+	}
+}
+
+func TestUploadPausesMidWord(t *testing.T) {
+	d := serialFixture(t, 0)
+	d.setDTR(t, 1)
+	d.event(in2, complete)
+	s := &d.serial
+	s.z = zmodem.New(firmwareimage.MaxSize, false)
+	registers[commandAddr] = 0x2a032a2a // Ctrl+C at offset two
+	registers[out3+epSize] = d.bulkSize() - 12
+	d.event(out3, complete)
+	d.poll(micros())
+	if !s.rearmOUT || s.rxPos != 3 || read32(out3)&enable != 0 {
+		t.Fatalf("lost cancellation boundary at byte %d", s.rxPos)
 	}
 }
