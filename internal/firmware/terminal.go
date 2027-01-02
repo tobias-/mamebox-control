@@ -1,6 +1,9 @@
 package firmware
 
 import (
+	"math/bits"
+	"strconv"
+
 	"github.com/tobias-/mamebox-control/internal/firmwareimage"
 	"github.com/tobias-/mamebox-control/internal/zmodem"
 )
@@ -16,6 +19,7 @@ const (
 	cmdUndo
 	cmdCancel
 	cmdStat
+	cmdMonitor
 	cmdHelp
 	cmdUpload
 	cmdRollback
@@ -25,6 +29,7 @@ const (
 )
 
 type terminal struct {
+	watch          pinMonitor
 	z              *zmodem.Receiver
 	prefix, lastRX uint32
 	draining       bool
@@ -102,6 +107,7 @@ func (t *terminal) feed(c byte) {
 	t.prefix = t.prefix<<8 | uint32(c)
 	if t.prefix == 0x2a2a1842 && !t.interactive && !t.installing && t.cmd == 0 {
 		t.n, t.bad = 0, false
+		t.watch = pinMonitor{}
 		t.z = zmodem.New(firmwareimage.MaxSize, false)
 		for _, b := range []byte("**\x18B") {
 			t.z.Feed(b)
@@ -110,6 +116,11 @@ func (t *terminal) feed(c byte) {
 	}
 	switch c {
 	case 3: // Ctrl+C
+		if t.watch.active {
+			t.watch = pinMonitor{}
+			t.n, t.bad = 0, false
+			return
+		}
 		t.n, t.bad = 0, false
 		t.cmd = cmdCancel
 	case 8, 127:
@@ -123,6 +134,8 @@ func (t *terminal) feed(c byte) {
 		}
 	case '\r', '\n':
 		if !t.bad && t.n > 0 && t.cmd == 0 {
+			// Stop on submission, then dispatch the same line normally.
+			t.watch = pinMonitor{}
 			t.echoByte('\r')
 			t.echoByte('\n')
 			for i, b := range t.input[:t.n] {
@@ -145,6 +158,8 @@ func (t *terminal) feed(c byte) {
 				t.cmd = cmdUpload
 			case "rollback":
 				t.cmd = cmdRollback
+			case "monitor", "stat+":
+				t.cmd = cmdMonitor
 			case "stat":
 				t.cmd = cmdStat
 			case "history":
@@ -170,5 +185,57 @@ func (t *terminal) feed(c byte) {
 }
 
 func (s *serialPort) replying() bool {
-	return s.reply != "" || s.sendingReply || s.echoN != 0
+	return s.watch.count != 0 || s.watch.overflow || s.reply != "" || s.sendingReply || s.echoN != 0
+}
+
+// Keep raw edges in scan order while CDC is busy. Never block the scan
+// loop on a slow terminal. Each entry holds a BCM pin and its new level.
+type pinMonitor struct {
+	active, overflow bool
+	previous         uint32
+	queue            [128]byte
+	head, count      int
+}
+
+const highFlag = 0x80
+
+func (m *pinMonitor) sample(high uint32) {
+	const watched = (1 << 28) - (1 << 2) // BCM 2 through 27
+	changed := (high ^ m.previous) & watched
+	m.previous = high
+	for changed != 0 {
+		if m.count == len(m.queue) {
+			m.overflow = true
+			return
+		}
+		pin := bits.TrailingZeros32(changed)
+		event := byte(pin)
+		if high&(1<<pin) != 0 {
+			event |= highFlag
+		}
+		m.queue[(m.head+m.count)%len(m.queue)] = event
+		m.count++
+		changed &= changed - 1
+	}
+}
+
+func (m *pinMonitor) next(buf *[256]byte) int {
+	if m.overflow {
+		m.overflow = false
+		return copy(buf[:], "Monitor overflow: changes lost.\r\n")
+	}
+	if m.count == 0 {
+		return 0
+	}
+	event := m.queue[m.head]
+	m.head = (m.head + 1) % len(m.queue)
+	m.count--
+	line := append(buf[:0], "GPIO "...)
+	line = strconv.AppendInt(line, int64(event&^highFlag), 10)
+	if event&highFlag != 0 {
+		line = append(line, " HIGH\r\n"...)
+	} else {
+		line = append(line, " LOW\r\n"...)
+	}
+	return len(line)
 }
