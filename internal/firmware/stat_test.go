@@ -19,7 +19,7 @@ func TestStatSnapshot(t *testing.T) {
 	}
 	for pin := 2; pin <= 27; pin++ {
 		row := strings.Fields(rows[pin-2])
-		if len(row) < 5 || row[0] != strconv.Itoa(pin) || row[2] != "HIGH" {
+		if len(row) < 6 || row[0] != strconv.Itoa(pin) || row[2] != "-" || row[3] != "HIGH" {
 			t.Fatalf("GPIO %d: %v", pin, row)
 		}
 	}
@@ -55,8 +55,38 @@ func TestStatDuringSetup(t *testing.T) {
 	s.press(t, 14)
 	s.send(t, "stat\r")
 	got := s.output(t)
-	if !strings.Contains(got, "14    8  HIGH   Released  Player 1 Up") ||
+	if !strings.Contains(got, "14    8  -        HIGH   Released  Player 1 Up") ||
 		!strings.Contains(got, "Player 1 - press and release Down") || s.p.setup.slot != 1 {
 		t.Fatal(got)
+	}
+}
+
+func TestStatChanges(t *testing.T) {
+	var p panel // Unmapped pins also report electrical changes.
+	const both = 1<<2 | 1<<27
+	for _, tc := range []struct {
+		high, changed uint32
+	}{
+		{0, 0},
+		{both, both},
+		{both, 0},
+		{1 << 2, 1 << 27},
+		{1 << 27, both},
+	} {
+		got := p.pinStatus(tc.high)
+		_, table, found := strings.Cut(got, "Changed  Level  State     Control\r\n")
+		rows := strings.Split(strings.TrimSuffix(table, "\r\n"), "\r\n")
+		if !found || len(rows) != 26 {
+			t.Fatalf("unexpected stat table: %q", got)
+		}
+		for i, line := range rows {
+			want := "-"
+			if tc.changed&(1<<(i+2)) != 0 {
+				want = "YES"
+			}
+			if fields := strings.Fields(line); len(fields) < 3 || fields[2] != want {
+				t.Fatalf("levels %#x: expected Changed %s in %q", tc.high, want, line)
+			}
+		}
 	}
 }
