@@ -12,6 +12,8 @@ const (
 var serialEPs = [...]uint32{in2, in3, out3}
 
 type serialPort struct {
+	dmaOffset, queuedBytes uint32
+
 	terminal
 	coding                 [7]byte
 	dtr, notify, notifying bool
@@ -50,6 +52,7 @@ func (d *controller) serialControl(req setup) ([]byte, action) {
 				s.dtr, s.notify = dtr, true
 				if !dtr {
 					s.terminal = terminal{}
+					s.queuedBytes = 0
 					if s.sendingReply {
 						s.echoing = false
 						s.flight, s.offset, s.size, s.sendingReply = 0, 0, 0, false
@@ -128,7 +131,7 @@ func (d *controller) bulkSize() uint32 {
 func (d *controller) armCommands() {
 	// Hold the DMA buffer until we have processed the whole packet.
 	write32(out3+epSize, onePacket|d.bulkSize())
-	write32(out3+epDMA, busAlias|commandAddr)
+	write32(out3+epDMA, busAlias|(commandAddr+d.serial.dmaOffset))
 	write32(out3, read32(out3)&^setNAK|enable|clearNAK)
 }
 
@@ -187,6 +190,7 @@ func (d *controller) startSerial() {
 			s.flight = 0
 		case out3:
 			s.rxSize, s.rxPos = 0, 0
+			s.dmaOffset, s.queuedBytes = 0, 0
 			ctl |= 2<<18 | d.bulkSize()
 			s.rearmOUT = true
 		}
@@ -241,7 +245,12 @@ func (d *controller) serialEvents(status uint32) {
 			if s.dtr && event&complete != 0 {
 				remaining := read32(out3+epSize) & 0x7ffff
 				if remaining <= d.bulkSize() {
-					s.rxSize, s.rxPos = d.bulkSize()-remaining, 0
+					if s.rxPos < s.rxSize {
+						s.queuedBytes = d.bulkSize() - remaining
+					} else {
+						s.rxOffset = s.dmaOffset
+						s.rxSize, s.rxPos = d.bulkSize()-remaining, 0
+					}
 				}
 			}
 			s.rearmOUT = true
@@ -273,7 +282,18 @@ func (d *controller) serviceSerial(now uint32) {
 		return
 	}
 	blocked := s.restart | s.halted
-	if s.rearmOUT && blocked&commandEP == 0 {
+	if blocked&commandEP == 0 && (s.rearmOUT || s.rxPos < s.rxSize) {
+		if s.rxPos == s.rxSize && s.queuedBytes != 0 {
+			s.rxOffset = s.dmaOffset
+			s.rxSize, s.rxPos, s.queuedBytes = s.queuedBytes, 0, 0
+		}
+		// Arm the other slot before parsing. Each DMA completes on one
+		// packet even if a sender pauses at a full packet for an ACK.
+		if s.rearmOUT && s.z != nil && s.queuedBytes == 0 && s.rxPos < s.rxSize {
+			s.dmaOffset = s.rxOffset ^ 512
+			d.armCommands()
+			s.rearmOUT = false
+		}
 		// During uploads drain the current DMA packet in one poll. A
 		// pending ZMODEM event or reply leaves the cursor parked until
 		// the foreground handler or the IN endpoint can make progress.
@@ -284,7 +304,8 @@ func (d *controller) serviceSerial(now uint32) {
 				break
 			}
 		}
-		if s.rxPos == s.rxSize {
+		if s.rearmOUT && s.rxPos == s.rxSize && s.queuedBytes == 0 {
+			s.dmaOffset = 0
 			d.armCommands()
 			s.rearmOUT = false
 		}
