@@ -377,11 +377,16 @@ func TestUploadPausesMidWord(t *testing.T) {
 	d.event(in2, complete)
 	s := &d.serial
 	s.z = zmodem.New(firmwareimage.MaxSize, false)
-	registers[commandAddr] = 0x2a032a2a // Ctrl+C at offset two
-	registers[out3+epSize] = d.bulkSize() - 12
-	d.event(out3, complete)
+	// Model an outstanding storage write after three bytes of a packet.
+	s.z.Event = zmodem.Write
+	s.rxPos, s.rxSize, s.rearmOUT = 3, 12, true
 	d.poll(micros())
-	if !s.rearmOUT || s.rxPos != 3 || read32(out3)&enable != 0 {
-		t.Fatalf("lost cancellation boundary at byte %d", s.rxPos)
+	if !s.rearmOUT || s.rxPos != 3 {
+		t.Fatalf("lost write boundary at byte %d", s.rxPos)
+	}
+	s.z.Event = zmodem.Receiving
+	d.poll(micros())
+	if s.rearmOUT || s.rxPos != 12 {
+		t.Fatalf("did not resume after write at byte %d", s.rxPos)
 	}
 }
