@@ -2,7 +2,7 @@
 
 package firmware
 
-// BCM2835 EMMC (SDHCI), 32-bit register accesses and one-bit, single-block
+// BCM2835 EMMC (SDHCI), 32-bit register accesses and single-block
 // PIO. Service USB during setup saves and firmware updates.
 const (
 	sd       = 0x20300000
@@ -17,7 +17,6 @@ const (
 	sdIRQ    = sd + 0x30
 	sdMask   = sd + 0x34
 	sdEnable = sd + 0x38
-	sdR1     = 2<<16 | 1<<19 | 1<<20
 )
 
 type sdCard struct {
@@ -79,6 +78,11 @@ func (c *sdCard) command(index, arg, flags uint32) (uint32, bool) {
 }
 
 func (c *sdCard) init() bool {
+	// Restart from CMD0 on any failure, including a lost ACMD6 reply.
+	return c.initWidth(true) || c.initWidth(false)
+}
+
+func (c *sdCard) initWidth(wide bool) bool {
 	// Power device 0, the onboard SD controller. Route only the six
 	// dedicated SD contacts to ALT3. GPIO47 is the adjacent ACT LED.
 	write32(message+20, 0)
@@ -145,6 +149,14 @@ func (c *sdCard) init() bool {
 		if !ok || r&0xfff9a008 != 0 {
 			return false
 		}
+	}
+	if wide {
+		if !selectWideBus(rca, c.command) {
+			return false
+		}
+		write32(sdCtl0, read32(sdCtl0)|1<<1) // HCTL_DWIDTH
+		var probe sector
+		return c.read(0, &probe)
 	}
 	return true
 }
