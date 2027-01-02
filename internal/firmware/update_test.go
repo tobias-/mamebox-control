@@ -150,7 +150,7 @@ func sendFirmware(t *testing.T, p *panel, path string, prompt bool) {
 			for i := 0; i < len(packet); i += 4 {
 				var word [4]byte
 				copy(word[:], packet[i:])
-				registers[commandAddr+uint32(i)] = le.Uint32(word[:])
+				registers[read32(out3+epDMA)&^busAlias+uint32(i)] = le.Uint32(word[:])
 			}
 			registers[out3+epSize] = d.bulkSize() - uint32(len(packet))
 			d.event(out3, complete)
