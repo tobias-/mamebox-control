@@ -27,7 +27,7 @@ Use an SD v2 or newer card with 512-byte sectors and at least 321 MiB of space. 
 | Partition | Sectors in the release layout | Contents |
 | --- | --- | --- |
 | 1 · FAT32 (0x0C) | 2,048–133,119 | Pi boot files, boot selector `loader.bin`, `kernel_a.img`, `kernel_b.img`, `kernel_c.img` and `cmdline.txt` |
-| 2 · LittleFS (0xDA) | 133,120–657,407 | Shared `MAMEBOX.CFG`, boot selection and `/tmp` for staging |
+| 2 · LittleFS (0xDA) | 133,120–657,407 | Shared `MAMEBOX.CFG`, boot selection, history and temporary metadata |
 
 **Keep power connected until USB comes up on first boot.** The firmware checks the FAT32 structure and reads the last sector of the proposed volume before formatting. It mounts the new filesystem, initializes the settings file, remounts it and verifies the contents before writing and checking the second MBR entry. A failed format can retry on reboot. Power loss during the MBR write itself can still damage the partition table.
 
@@ -139,7 +139,7 @@ The Pi starts `loader.bin` from FAT32. This selector verifies a kernel and trans
 
 The current and previous kernels both live on the **FAT32 boot partition**. A third file provides space for the next update while protecting both retained images against a failed copy. All three files rotate through these roles. `version` shows which file is running, confirmed, previous and next. The first update tries B, leaving A available for rollback. A later update can reuse A. Cancel or try a pending trial before uploading another image.
 
-The receiver writes CRC-checked subpackets to `/tmp/upload.img` on LittleFS. After a successful close, it verifies the staged image's size, Pi Zero header, entry point and digest. It copies the verified bytes to the spare FAT32 file and compares every byte before publishing the next boot choice. The staging file is removed after installation. Startup removes the firmware's own leftover files in `/tmp`.
+The receiver copies CRC-checked subpackets into a single RAM buffer sized to the declared kernel length. After the transfer finishes, it verifies the length, Pi Zero header, entry point and digest in RAM. It writes the verified image to the spare FAT32 slot and compares every byte on read-back before publishing the next boot choice. An incomplete transfer must be sent again. LittleFS still holds boot metadata and history. Startup cleans up leftover `/tmp/upload.img` files from earlier firmware.
 
 Each FAT file reserves 16 MiB. The kernel starts at byte zero, its header records the actual length, and the final sector identifies the slot. The selector follows FAT cluster chains and verifies the kernel on each boot. Installation writes only the spare file's data sectors, leaving FAT tables, directory entries and the selector untouched. Use the standalone update file for ZMODEM.
 
