@@ -242,7 +242,7 @@ func TestPromptWaitsForLogBoundary(t *testing.T) {
 		t.Fatal("setup interrupted a log packet")
 	}
 	text := s.output(t)
-	if !strings.HasPrefix(text, "{") || !strings.Contains(text, "}\nsetup\r\nSetup started.") {
+	if !strings.HasPrefix(text, "{") || !strings.Contains(text, "}\r\nsetup\r\nSetup started.") {
 		t.Fatalf("interleaved output %q", text)
 	}
 	if s.d.logs.count != 0 {
