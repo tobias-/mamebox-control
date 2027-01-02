@@ -124,21 +124,25 @@ func (r *logRecord) encode(buf *[256]byte) int {
 			b = strconv.AppendInt(b, f.value, 10)
 		}
 	}
+	const suffix = "\"}\r\n"
 	b = append(b, `,"message":"`...)
 	for i := 0; i < len(r.message); i++ {
-		if len(b)+5 > cap(b) {
+		if len(b)+1+len(suffix) > cap(b) {
 			return 0
 		}
 		c := r.message[i]
 		switch c {
 		case '"', '\\':
+			if len(b)+2+len(suffix) > cap(b) {
+				return 0
+			}
 			b = append(b, '\\')
 		case '\n', '\r', '\t':
 			c = ' '
 		}
 		b = append(b, c)
 	}
-	b = append(b, '"', '}', '\n')
+	b = append(b, suffix...)
 	return len(b)
 }
 

@@ -50,11 +50,20 @@ func TestSerialLogEncoding(t *testing.T) {
 		Int("delta", -12).Bool("active", true).Msg(msg)
 	var buf [256]byte
 	n := q.queue[0].encode(&buf)
-	if !bytes.Equal(buf[:n], host.Bytes()) {
-		t.Fatalf("serial %s host %s", buf[:n], host.Bytes())
+	want := strings.TrimSuffix(host.String(), "\n") + "\r\n"
+	if string(buf[:n]) != want {
+		t.Fatalf("serial %q, want %q", buf[:n], want)
 	}
 	q.pop()
-	q.Error().Msg(strings.Repeat("x", 257))
+	const empty = `{"level":"error","message":""}` + "\r\n"
+	msgLimit := len(buf) - len(empty)
+	q.Error().Msg(strings.Repeat("x", msgLimit))
+	if n := q.queue[q.head].encode(&buf); n != len(buf) || !bytes.HasSuffix(buf[:n], []byte("\r\n")) {
+		t.Fatalf("full log line did not fit with CRLF: %d bytes", n)
+	}
+	q.pop()
+	// The final quote needs an extra byte for escaping.
+	q.Error().Msg(strings.Repeat("x", msgLimit-1) + `"`)
 	if q.queue[q.head].encode(&buf) != 0 {
 		t.Fatal("oversized event produced a partial line")
 	}
