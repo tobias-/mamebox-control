@@ -149,34 +149,40 @@ func (c *sdCard) init() bool {
 	return true
 }
 
-func (c *sdCard) read(lba uint32, data *sector) bool  { return c.transfer(lba, data, false) }
-func (c *sdCard) write(lba uint32, data *sector) bool { return c.transfer(lba, data, true) }
+func (c *sdCard) read(lba uint32, data *sector) bool  { return c.transfer(lba, data[:], false) }
+func (c *sdCard) write(lba uint32, data *sector) bool { return c.transfer(lba, data[:], true) }
 
-func (c *sdCard) transfer(lba uint32, data *sector, write bool) bool {
+func (c *sdCard) transfer(lba uint32, data []byte, write bool) bool {
+	index, arg, mode, ok := sdRequest(lba, len(data), write, c.highCapacity)
+	if !ok {
+		return false
+	}
 	if c.service != nil {
 		c.service(micros())
 	}
-	if !c.highCapacity {
-		if lba > ^uint32(0)/512 {
-			return false
-		}
-		lba *= 512
-	}
-	index, flags, ready := uint32(17), uint32(sdR1|1<<21|1<<4), uint32(1<<5)
+	ready := uint32(1 << 5)
 	if write {
-		index, flags, ready = 24, sdR1|1<<21, 1<<4
+		ready = 1 << 4
 	}
-	write32(sdBlock, 1<<16|512)
-	r, ok := c.command(index, lba, flags)
-	if !ok || r&0xfff9a008 != 0 || !c.wait(sdIRQ, ready, ready) {
+	write32(sdBlock, uint32(len(data)/pageBytes)<<16|pageBytes)
+	r, ok := c.command(index, arg, sdR1|1<<21|mode)
+	if !ok || r&0xfff9a008 != 0 {
 		return false
 	}
-	write32(sdIRQ, ready)
-	for i := 0; i < len(data); i += 4 {
-		if write {
-			write32(sdData, le.Uint32(data[i:]))
-		} else {
-			le.PutUint32(data[i:], read32(sdData))
+	for off := 0; off < len(data); off += pageBytes {
+		if !c.wait(sdIRQ, ready, ready) {
+			return false
+		}
+		write32(sdIRQ, ready)
+		for i := off; i < off+pageBytes; i += 4 {
+			if write {
+				write32(sdData, le.Uint32(data[i:]))
+			} else {
+				le.PutUint32(data[i:], read32(sdData))
+			}
+		}
+		if c.service != nil && off+pageBytes < len(data) {
+			c.service(micros())
 		}
 	}
 	return c.wait(sdIRQ, 2, 2) && c.wait(sdStatus, 2, 0)
