@@ -1,12 +1,15 @@
 package firmware
 
 // No report ID. One modifier byte, then one independent bit per usage
-// 0x00..0x77. Reserved usages 0..3 are always clear. No six-key array.
+// 0x00..0x76. The final bit is Generic Desktop / System Sleep.
 var hidReport = [...]byte{
 	0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, // Desktop / Keyboard / Application
 	0x05, 0x07, 0x15, 0x00, 0x25, 0x01, // Keyboard, logical range 0..1
 	0x75, 0x01, 0x95, 0x08, 0x19, 0xe0, 0x29, 0xe7, 0x81, 0x02,
-	0x95, 0x78, 0x19, 0x00, 0x29, 0x77, 0x81, 0x02,
+	0x95, 0x77, 0x19, 0x00, 0x29, 0x76, 0x81, 0x02,
+	0xc0,
+	0x05, 0x01, 0x09, 0x80, 0xa1, 0x01, // Desktop / System Control
+	0x09, 0x82, 0x95, 0x01, 0x81, 0x02, // System Sleep, one variable bit
 	0xc0,
 }
 
@@ -48,7 +51,44 @@ type setup struct {
 	value, index, length uint16
 }
 
+const sleepBit = 0x80
+
+type startHold struct {
+	since          uint32
+	timing, fired  bool
+	queued, flight bool
+}
+
+func (h *startHold) sample(w *wiring, pressed, now uint32) bool {
+	a, b := w.pins[7], w.pins[15]
+	if a == 0 || b == 0 || w.probe {
+		h.timing = false
+		return false
+	}
+	starts := uint32(1)<<a | uint32(1)<<b
+	if pressed&starts != starts {
+		h.timing = false
+		if pressed&starts == 0 {
+			h.fired = false
+		}
+		return false
+	}
+	if h.fired {
+		return false
+	}
+	if !h.timing {
+		h.since, h.timing = now, true
+		return false
+	}
+	if now-h.since < 5_000_000 {
+		return false
+	}
+	h.fired = true
+	return true
+}
+
 type keyboard struct {
+	sleep               startHold
 	current             report
 	configuration, idle byte
 	halted, pending     bool
@@ -143,6 +183,9 @@ func (d *controller) control(s setup) ([]byte, action) {
 			return nil, stall
 		}
 		k.configuration = byte(s.value)
+		if k.configuration == 0 {
+			k.sleep = startHold{}
+		}
 		k.halted, k.pending = false, true
 		log.Info().Uint8("configuration", k.configuration).Msg("Host selected USB configuration")
 		return nil, setEndpoint

@@ -79,13 +79,15 @@ The first eight entries are Player 1, then eight for Player 2. Within each playe
 | Button 3 (optional) | Space | Q |
 | Start | 1 | 2 |
 
+**Sleep shortcut.** Hold both mapped Start buttons together continuously for five seconds to send one USB HID System Sleep request. Release both to rearm. The host decides whether to suspend. Ordinary Start keys remain active throughout the hold. The shortcut is inactive in probe mode, setup and monitor, or if either Start is unassigned.
+
 Start uses the number row. Coin insertion remains on the host keyboard. Keep MAME focused while playing. Ctrl and Alt are real keyboard modifiers, so the desktop may intercept some shortcuts before MAME receives them.
 
 ## Test simultaneous keys
 
 On Linux, use `lsusb -t` to see the negotiated speed and `sudo evtest --grab` to select the MAMEbox keyboard for an exclusive input test. Use your regular keyboard to exit with Ctrl+C. A text editor cannot show the complete held state.
 
-Hold Player 1 up-right, Player 2 down-left, all four action buttons and both Starts. Expect 10 keys down if both sticks allow diagonals. Release one control at a time. Each release should affect only that key. With four-way gates, use one direction per player for eight held keys. For a raw HID capture the 10-key example gives this 16-byte input report, with no report ID.
+Keep the following test under five seconds to avoid requesting sleep. Hold Player 1 up-right, Player 2 down-left, all four action buttons and both Starts. Expect 10 keys down if both sticks allow diagonals. Release one control at a time. Each release should affect only that key. With four-way gates, use one direction per player for eight held keys. For a raw HID capture the 10-key example gives this 16-byte input report, with no report ID.
 
 ```text
 05 90 02 40 c0 00 00 00 00 00 80 04 00 00 00 00
@@ -94,7 +96,7 @@ Hold Player 1 up-right, Player 2 down-left, all four action buttons and both Sta
 ### Rollover and timing
 
 - One GPIO bank read samples both players. Each switch has an independent 2,500 µs lockout after an accepted transition. The first edge passes through immediately. An opposite edge during lockout is reported at expiry if still present. Tune by appending e.g. ` debounce_us=4000` to the mapping line. Range 0 through 20000, with 0 disabling debounce.
-- The [HID bitmap](https://docs.kernel.org/hid/hidintro.html) uses a modifier byte followed by 120 bits indexed by keyboard usage. No ordering, direction suppression or six-key limit is imposed. The interface requires a host that understands HID report descriptors. Boot-only BIOS and some KVM inputs may be incompatible.
+- The [HID bitmap](https://docs.kernel.org/hid/hidintro.html) uses a modifier byte followed by 119 bits indexed by keyboard usage and one Generic Desktop System Sleep bit. No ordering, direction suppression or six-key limit is imposed. The interface requires a host that understands HID report descriptors. Boot-only BIOS and some KVM inputs may be incompatible.
 - The DWC2 controller requests [one interrupt poll per USB service interval](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/usbspec/ns-usbspec-_usb_endpoint_descriptor), 125 µs at high speed and 1 ms at full speed. That is a request to the host. Actual input latency also includes switch behavior, host scheduling and the game. The firmware leaves a packet in flight intact and sends the latest complete state as soon as the endpoint is free. Changes too short to span a host poll can merge.
 
 ## Update firmware over USB

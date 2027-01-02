@@ -284,3 +284,64 @@ func TestNoModemEcho(t *testing.T) {
 		}
 	}
 }
+
+func TestDualStartSleep(t *testing.T) {
+	s := newSession(t)
+	s.d.logs = nil
+	s.p.w = testMap.wiring(2500)
+	a, b := uint32(1)<<testMap[7], uint32(1)<<testMap[15]
+	both := a | b
+	s.tick(a, 1)
+	s.tick(both, 6_000_000)
+	s.tick(both, 4_999_999)
+	if s.d.sleep.queued || s.d.current[4] != 0xc0 {
+		t.Fatal("expected ordinary Start keys before threshold")
+	}
+	s.tick(a, 1)
+	s.tick(both, 3000)
+	if s.d.sleep.queued {
+		t.Fatal("interrupted hold triggered sleep")
+	}
+	s.tick(both, 5_000_000)
+	if !s.d.sleep.queued || s.d.sleep.flight {
+		t.Fatal("sleep did not wait for outstanding keyboard packet")
+	}
+	s.d.event(in1, complete)
+	if got := dmaBytes(keysAddr, 16); got[15] != 0x80 || got[4] != 0xc0 {
+		t.Fatalf("sleep and Start keys: %x", got)
+	}
+	s.d.event(in1, complete)
+	if got := dmaBytes(keysAddr, 16); got[15] != 0 || got[4] != 0xc0 {
+		t.Fatalf("sleep release: %x", got)
+	}
+	s.d.event(in1, complete)
+	s.tick(both, 6_000_000)
+	if s.d.busy || s.d.sleep.queued {
+		t.Fatal("continuous hold repeated sleep")
+	}
+	s.tick(0, 3000)
+	s.tick(both, 3000)
+	s.tick(both, 5_000_000)
+	if !s.d.sleep.queued {
+		t.Fatal("second hold did not rearm")
+	}
+}
+
+func TestStartHoldWrapAndMapping(t *testing.T) {
+	var h startHold
+	w := wiring{}
+	w.pins[7] = 27
+	const pressed = 1<<27 | 1<<3
+	if h.sample(&w, pressed, 0) || h.sample(&w, pressed, 5_000_000) {
+		t.Fatal("unassigned Start triggered sleep")
+	}
+	w.pins[15] = 3
+	start := ^uint32(0) - 100
+	if h.sample(&w, pressed, start) || h.sample(&w, pressed, start+4_999_999) ||
+		!h.sample(&w, pressed, start+5_000_000) {
+		t.Fatal("hold across timer wrap")
+	}
+	if !bytes.HasSuffix(hidReport[:], []byte{0x05, 1, 0x09, 0x80, 0xa1, 1, 0x09, 0x82, 0x95, 1, 0x81, 2, 0xc0}) {
+		t.Fatal("missing System Sleep descriptor")
+	}
+}
