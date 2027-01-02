@@ -321,6 +321,11 @@ func (d *controller) poll(now uint32) {
 				d.pending = true
 			} else {
 				d.hidOK = true
+				if d.sleep.flight {
+					// Release only after the host acknowledged the press.
+					d.sleep.queued, d.sleep.flight = false, false
+					d.pending = true
+				}
 				log.Trace().Uint32("at_us", now).Msg("HID transfer complete")
 			}
 		}
@@ -343,7 +348,12 @@ func (d *controller) poll(now uint32) {
 		}
 	}
 	if !d.busy && d.due(now) {
-		send(in1, keysAddr, d.current[:])
+		r := d.current
+		d.sleep.flight = d.sleep.queued
+		if d.sleep.flight {
+			r[len(r)-1] |= sleepBit
+		}
+		send(in1, keysAddr, r[:])
 		log.Trace().Uint32("at_us", now).Bool("pending", d.pending).Msg("Submitted HID report")
 		d.busy, d.pending, d.lastSent = true, false, now
 	}
