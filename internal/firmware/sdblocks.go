@@ -24,8 +24,10 @@ func sdRequest(lba uint32, size int, write, highCapacity bool) (cmd, arg, mode u
 		cmd, mode = 24, 0
 	}
 	if size > pageBytes {
-		cmd++ // CMD18 or CMD25
-		mode |= 1<<5 | 1<<2 | 1<<1 // multi-block, automatic CMD12, block counter
+		// CMD18 or CMD25
+		cmd++
+		// Multi-block, automatic CMD12, block counter.
+		mode |= 1<<5 | 1<<2 | 1<<1
 	}
 	return cmd, arg, mode, true
 }
