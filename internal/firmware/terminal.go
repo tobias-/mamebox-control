@@ -188,21 +188,40 @@ func (s *serialPort) replying() bool {
 	return s.watch.count != 0 || s.watch.overflow || s.reply != "" || s.sendingReply || s.echoN != 0
 }
 
-// Keep raw edges in scan order while CDC is busy. Never block the scan
+// Keep accepted edges in scan order while CDC is busy. Never block the scan
 // loop on a slow terminal. Each entry holds a BCM pin and its new level.
 type pinMonitor struct {
 	active, overflow bool
 	previous         uint32
+	reported         uint32
+	locked           uint32
+	lastEdge         [28]uint32
 	queue            [128]byte
 	head, count      int
 }
 
 const highFlag = 0x80
 
-func (m *pinMonitor) sample(high uint32) {
+func (m *pinMonitor) sample(high, now, debounce uint32) {
 	const watched = (1 << 28) - (1 << 2) // BCM 2 through 27
-	changed := (high ^ m.previous) & watched
+	// Report the first edge immediately. Each bounce extends only that
+	// pin's quiet interval. Reconcile the final level even on idle scans.
+	for mask := m.locked; mask != 0; mask &= mask - 1 {
+		pin := bits.TrailingZeros32(mask)
+		if now-m.lastEdge[pin] >= debounce {
+			m.locked &^= 1 << pin
+		}
+	}
+	edges := (high ^ m.previous) & watched
 	m.previous = high
+	changed := (high ^ m.reported) & watched &^ m.locked
+	m.reported ^= changed
+	if debounce != 0 {
+		m.locked |= edges
+		for mask := edges; mask != 0; mask &= mask - 1 {
+			m.lastEdge[bits.TrailingZeros32(mask)] = now
+		}
+	}
 	for changed != 0 {
 		if m.count == len(m.queue) {
 			m.overflow = true
