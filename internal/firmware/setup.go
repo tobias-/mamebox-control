@@ -176,7 +176,7 @@ func (p *panel) configure(d *controller, now uint32) {
 			p.play, p.probe = scanner{}, probe{}
 			p.waitRelease = true
 			s.watch = pinMonitor{active: true, previous: read32(levels)}
-			s.reply = "Monitoring GPIO 2-27. Any command or Ctrl+C stops.\r\n"
+			s.reply = "Monitoring GPIO 2-27. Any command, Ctrl+C or Escape stops.\r\n"
 			return
 		}
 		if cmd == cmdStat {
