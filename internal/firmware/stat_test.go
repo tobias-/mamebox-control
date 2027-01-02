@@ -6,6 +6,12 @@ import (
 	"testing"
 )
 
+// Expected BCM order along the physical header, excluding reserved pins.
+var statGPIOs = [...]int{
+	2, 3, 4, 14, 15, 17, 18, 27, 22, 23, 24, 10, 9,
+	25, 11, 8, 7, 5, 6, 12, 13, 19, 16, 26, 20, 21,
+}
+
 func TestStatSnapshot(t *testing.T) {
 	s := newSession(t)
 	s.d.logs = nil
@@ -17,11 +23,17 @@ func TestStatSnapshot(t *testing.T) {
 	if !found || len(rows) != 26 {
 		t.Fatalf("expected header and 26 GPIOs, got %q", got)
 	}
-	for pin := 2; pin <= 27; pin++ {
-		row := strings.Fields(rows[pin-2])
+	lastJ8 := 0
+	for i, pin := range statGPIOs {
+		row := strings.Fields(rows[i])
 		if len(row) < 6 || row[0] != strconv.Itoa(pin) || row[2] != "-" || row[3] != "HIGH" {
 			t.Fatalf("GPIO %d: %v", pin, row)
 		}
+		j8, err := strconv.Atoi(row[1])
+		if err != nil || j8 <= lastJ8 {
+			t.Fatalf("expected increasing J8 pins after %d, got %v", lastJ8, row)
+		}
+		lastJ8 = j8
 	}
 	for _, name := range []string{"Player 1 Up", "Player 2 Up", "Player 1 Button 1", "Player 2 Start"} {
 		if !strings.Contains(got, "Released  "+name+"\r\n") {
@@ -81,7 +93,7 @@ func TestStatChanges(t *testing.T) {
 		}
 		for i, line := range rows {
 			want := "-"
-			if tc.changed&(1<<(i+2)) != 0 {
+			if tc.changed&(1<<statGPIOs[i]) != 0 {
 				want = "YES"
 			}
 			if fields := strings.Fields(line); len(fields) < 3 || fields[2] != want {
