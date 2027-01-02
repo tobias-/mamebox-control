@@ -102,6 +102,11 @@ func (t *terminal) feed(c byte) {
 		t.z.Feed(c)
 		return
 	}
+	if t.watch.active && (c == 3 || c == 27) { // Ctrl+C or Escape
+		t.watch = pinMonitor{}
+		t.n, t.bad, t.prefix = 0, false, 0
+		return
+	}
 	// sz usually sends "rz" followed by a ZRQINIT hex header. Detect
 	// the header even when split across USB packets or sent without rz.
 	t.prefix = t.prefix<<8 | uint32(c)
@@ -116,11 +121,6 @@ func (t *terminal) feed(c byte) {
 	}
 	switch c {
 	case 3: // Ctrl+C
-		if t.watch.active {
-			t.watch = pinMonitor{}
-			t.n, t.bad = 0, false
-			return
-		}
 		t.n, t.bad = 0, false
 		t.cmd = cmdCancel
 	case 8, 127:
