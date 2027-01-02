@@ -158,7 +158,7 @@ func TestMonitorExitHeld(t *testing.T) {
 func TestMonitorQueue(t *testing.T) {
 	var m pinMonitor
 	var buf [256]byte
-	m.sample(1<<1 | 1<<2 | 1<<27 | 1<<28)
+	m.sample(1<<1|1<<2|1<<27|1<<28, 0, 0)
 	for _, want := range []string{"GPIO 2 HIGH\r\n", "GPIO 27 HIGH\r\n", ""} {
 		n := m.next(&buf)
 		if string(buf[:n]) != want {
@@ -166,7 +166,7 @@ func TestMonitorQueue(t *testing.T) {
 		}
 	}
 	for i := 0; i <= len(m.queue); i++ {
-		m.sample(m.previous ^ 4)
+		m.sample(m.previous^4, 0, 0)
 	}
 	if !m.overflow || m.count != len(m.queue) {
 		t.Fatal("missing overflow indication")
@@ -189,4 +189,31 @@ func TestMonitorStopKeys(t *testing.T) {
 			t.Fatalf("lost next command after key %d", key)
 		}
 	}
+}
+
+func TestMonitorDebounce(t *testing.T) {
+	const a, b = 1 << 2, 1 << 27
+	var m pinMonitor
+	var buf [256]byte
+	start := ^uint32(0) - 800
+	check := func(us, high uint32, want string) {
+		t.Helper()
+		m.sample(high, start+us, 2500)
+		n := m.next(&buf)
+		if string(buf[:n]) != want || m.count != 0 {
+			t.Fatalf("at %d us got %q with %d queued, want %q", us, buf[:n], m.count, want)
+		}
+	}
+	check(0, a, "GPIO 2 HIGH\r\n")
+	check(100, 0, "")
+	check(200, a|b, "GPIO 27 HIGH\r\n")
+	check(900, b, "")
+	check(2500, b, "")
+	check(2700, 0, "GPIO 27 LOW\r\n")
+	check(3399, 0, "")
+	check(3400, 0, "GPIO 2 LOW\r\n")
+	check(6000, a, "GPIO 2 HIGH\r\n")
+	check(6100, 0, "")
+	check(6200, a, "")
+	check(8700, a, "")
 }

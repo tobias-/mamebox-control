@@ -175,7 +175,8 @@ func (p *panel) configure(d *controller, now uint32) {
 			d.update(report{})
 			p.play, p.probe = scanner{}, probe{}
 			p.waitRelease = true
-			s.watch = pinMonitor{active: true, previous: read32(levels)}
+			high := read32(levels)
+			s.watch = pinMonitor{active: true, previous: high, reported: high}
 			s.reply = "Monitoring GPIO 2-27. Any command, Ctrl+C or Escape stops.\r\n"
 			return
 		}
@@ -292,7 +293,7 @@ func (p *panel) scan(d *controller, now uint32) uint32 {
 func (p *panel) gameplay(d *controller, now uint32) {
 	if m := &d.serial.watch; m.active {
 		if d.serial.dtr && !d.serial.failed {
-			m.sample(read32(levels))
+			m.sample(read32(levels), now, p.w.debounce)
 			return
 		}
 		*m = pinMonitor{}
